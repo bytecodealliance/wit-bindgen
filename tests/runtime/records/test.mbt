@@ -2,7 +2,7 @@
 //@ path = 'gen/interface/test/records/to-test/stub.mbt'
 
 ///|
-pub fn multiple_results() -> (Byte, UInt) {
+pub fn multiple_results() -> (Byte, UInt16) {
   (4, 5)
 }
 
