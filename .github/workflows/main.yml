@@ -60,14 +60,14 @@ jobs:
 
     env: ${{ matrix.env }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: true
     - run: rustup update stable --no-self-update && rustup default stable
     - run: rustup target add $CARGO_BUILD_TARGET
     - run: ./ci/build-release-artifacts.sh
     - run: ./ci/build-tarballs.sh "${{ matrix.build }}"
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: bins-${{ matrix.build }}
         path: dist
@@ -86,7 +86,7 @@ jobs:
             lang: csharp
     runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: true
     - name: Install Rust
@@ -99,7 +99,7 @@ jobs:
     - uses: ./.github/actions/install-wasi-sdk
 
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: '10.x'
       if: matrix.lang == 'csharp'
@@ -116,7 +116,7 @@ jobs:
       if: matrix.lang == 'go' && matrix.os == 'ubuntu-latest'
 
     - name: Setup Go
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@v7
       with:
         go-version: 1.27.1
       if: matrix.lang == 'go' && matrix.os != 'ubuntu-latest'
@@ -164,7 +164,7 @@ jobs:
     name: Crate Unit Tests
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: true
     - name: Install Rust
@@ -187,7 +187,7 @@ jobs:
     name: Check
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Install Rust
       run: rustup update stable --no-self-update && rustup default stable
     - name: Install wasm32-unknown-unknown target
@@ -239,7 +239,7 @@ jobs:
     name: Rustfmt
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Install Rust
       run: rustup update stable && rustup default stable && rustup component add rustfmt
     - name: Format source code
@@ -249,7 +249,7 @@ jobs:
     name: Verify MSRV
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - run: rustup update 1.88.0 && rustup default 1.88.0
     - run: cargo check
     - run: cargo check -p wit-bindgen --all-features
@@ -258,7 +258,7 @@ jobs:
     if: github.repository_owner == 'bytecodealliance'
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: true
     - run: rustup update stable && rustup default stable
@@ -296,7 +296,7 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable
       - run: rustup component add clippy
       - run: cargo clippy --workspace --all-targets -- -D warnings
