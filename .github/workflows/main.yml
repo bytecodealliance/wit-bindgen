@@ -127,11 +127,24 @@ jobs:
         compiler: ldc-1.42
       if: matrix.lang == 'd'
 
-    - name: Setup Zig
-      uses: mlugg/setup-zig@v2
-      with:
-        version: 0.16.0
-      if: matrix.lang == 'zig'
+    - name: Setup Zig (Linux)
+      run: |
+        curl --retry 5 --retry-all-errors -sL https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz | tar -xJ
+        echo "$(pwd)/zig-x86_64-linux-0.16.0" >> $GITHUB_PATH
+      if: matrix.lang == 'zig' && matrix.os == 'ubuntu-latest'
+
+    - name: Setup Zig (macOS)
+      run: |
+        curl --retry 5 --retry-all-errors -sL https://ziglang.org/download/0.16.0/zig-aarch64-macos-0.16.0.tar.xz | tar -xJ
+        echo "$(pwd)/zig-aarch64-macos-0.16.0" >> $GITHUB_PATH
+      if: matrix.lang == 'zig' && matrix.os == 'macos-latest'
+
+    - name: Setup Zig (Windows)
+      run: |
+        curl --retry 5 --retry-all-errors -sLO https://ziglang.org/download/0.16.0/zig-x86_64-windows-0.16.0.zip
+        unzip -q zig-x86_64-windows-0.16.0.zip
+        echo "$(pwd)/zig-x86_64-windows-0.16.0" >> $GITHUB_PATH
+      if: matrix.lang == 'zig' && matrix.os == 'windows-latest'
 
       # Hacky work-around for https://github.com/dotnet/runtime/issues/80619
     - run: dotnet new console -o /tmp/foo

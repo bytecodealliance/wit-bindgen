@@ -37,6 +37,8 @@ impl LanguageMethods for Zig {
                     | "issue929-no-import.wit"
                     | "issue929-only-methods.wit"
                     | "issue1466.wit"
+                    | "issue1658.wit"
+                    | "issue-1658.wit"
                     | "issue1703.wit"
                     | "issue1731.wit"
                     | "resource-alias.wit"
