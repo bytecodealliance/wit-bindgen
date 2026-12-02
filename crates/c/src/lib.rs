@@ -196,7 +196,7 @@ impl WorldGenerator for C {
             .rename_world
             .clone()
             .unwrap_or_else(|| resolve.worlds[world].name.clone());
-        self.sizes.fill(resolve)?;
+        self.sizes.fill(resolve, world)?;
         self.world_id = Some(world);
 
         let mut interfaces = HashMap::new();
@@ -2126,7 +2126,8 @@ impl InterfaceGenerator<'_> {
         } else {
             (AbiVariant::GuestImport, "")
         };
-        let sig = self.resolve.wasm_signature(variant, func);
+        let world = self.r#gen.world_id.unwrap();
+        let sig = self.resolve.wasm_signature(world, variant, func);
 
         self.src.c_fns("\n");
 
@@ -2223,6 +2224,7 @@ impl InterfaceGenerator<'_> {
         f.src.push_str(&optional_adapters);
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.r#gen.world_id.unwrap(),
             AbiVariant::GuestImport,
             LiftLower::LowerArgsLiftResults,
             func,
@@ -2265,7 +2267,13 @@ impl InterfaceGenerator<'_> {
             let mut f = FunctionBindgen::new(self, c_sig.clone(), "INVALID");
             for (i, Param { ty, .. }) in func.params.iter().enumerate() {
                 let param = &c_sig.params[i].1;
-                params.extend(abi::lower_flat(f.r#gen.resolve, &mut f, param.clone(), ty));
+                params.extend(abi::lower_flat(
+                    f.r#gen.resolve,
+                    f.r#gen.r#gen.world_id.unwrap(),
+                    &mut f,
+                    param.clone(),
+                    ty,
+                ));
             }
             f.r#gen.src.c_adapters.push_str(&f.src);
         }
@@ -2293,7 +2301,9 @@ impl InterfaceGenerator<'_> {
             (AbiVariant::GuestExport, "")
         };
 
-        let sig = self.resolve.wasm_signature(variant, func);
+        let sig = self
+            .resolve
+            .wasm_signature(self.r#gen.world_id.unwrap(), variant, func);
 
         self.src.c_fns("\n");
 
@@ -2338,6 +2348,7 @@ impl InterfaceGenerator<'_> {
         // Perform all lifting/lowering and append it to our src.
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.r#gen.world_id.unwrap(),
             variant,
             LiftLower::LiftArgsLowerResults,
             func,
@@ -2432,7 +2443,12 @@ void {name}_return({return_ty}) {{
 
             let mut f = FunctionBindgen::new(self, c_sig, &import_name);
             f.params = params;
-            abi::post_return(f.r#gen.resolve, func, &mut f);
+            abi::post_return(
+                f.r#gen.resolve,
+                f.r#gen.r#gen.world_id.unwrap(),
+                func,
+                &mut f,
+            );
             let FunctionBindgen { src, .. } = f;
             self.src.c_fns(&src);
             self.src.c_fns("}\n");

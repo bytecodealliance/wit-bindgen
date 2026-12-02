@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use wasm_encoder::{Encode, Section};
 use wit_bindgen_core::Files;
-use wit_component::StringEncoding;
+use wit_component::{IndexType, StringEncoding};
 use wit_parser::{ManglingAndAbi, Resolve, WorldId};
 
 /// Returns a suitable directory to place output for tests within.
@@ -97,7 +97,8 @@ pub fn run_component_codegen_test(
 ) {
     let (resolve, world) = parse_wit(wit_path);
     let world_name = &resolve.worlds[world].name;
-    let mut wasm = wit_component::dummy_module(&resolve, world, ManglingAndAbi::Standard32);
+    let mut wasm =
+        wit_component::dummy_module(&resolve, world, ManglingAndAbi::Standard32, IndexType::I32);
     let encoded =
         wit_component::metadata::encode(&resolve, world, StringEncoding::UTF8, None, false)
             .unwrap();

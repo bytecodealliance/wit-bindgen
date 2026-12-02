@@ -1625,10 +1625,7 @@ dependencies = [
  "anyhow",
  "clap",
  "heck",
- "wasm-encoder 0.264.0",
- "wasm-metadata 0.264.0",
  "wit-bindgen-core",
- "wit-component",
 ]
 
 [[package]]
