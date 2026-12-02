@@ -410,7 +410,7 @@ impl RustWasm {
         in_import: bool,
     ) -> Result<InterfaceGenerator<'a>> {
         let mut sizes = SizeAlign::default();
-        sizes.fill(resolve)?;
+        sizes.fill(resolve, self.world.unwrap())?;
 
         Ok(InterfaceGenerator {
             identifier,

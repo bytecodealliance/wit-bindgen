@@ -355,7 +355,7 @@ impl D {
         wasm_import_module: Option<&'a str>,
     ) -> Result<DInterfaceGenerator<'a>> {
         let mut sizes = SizeAlign::default();
-        sizes.fill(resolve)?;
+        sizes.fill(resolve, self.world_id.unwrap())?;
 
         Ok(DInterfaceGenerator {
             src: Source::default(),
@@ -1337,9 +1337,10 @@ impl<'a> DInterfaceGenerator<'a> {
             }
         }
 
+        let world = self.r#gen.world_id.unwrap();
         let wasm_sig = self
             .resolve
-            .wasm_signature(abi::AbiVariant::GuestImport, func);
+            .wasm_signature(world, abi::AbiVariant::GuestImport, func);
 
         let d_sig = self.get_d_signature(func);
 
@@ -1373,6 +1374,7 @@ impl<'a> DInterfaceGenerator<'a> {
         let mut f = FunctionBindgen::new(self, &params);
         abi::call(
             f.r#gen.resolve,
+            world,
             abi::AbiVariant::GuestImport,
             abi::LiftLower::LowerArgsLiftResults,
             func,
@@ -1450,9 +1452,10 @@ impl<'a> DInterfaceGenerator<'a> {
             }
         }
 
+        let world = self.r#gen.world_id.unwrap();
         let wasm_sig = self
             .resolve
-            .wasm_signature(abi::AbiVariant::GuestExport, func);
+            .wasm_signature(world, abi::AbiVariant::GuestExport, func);
 
         let d_sig = self.get_d_signature(func);
 
@@ -1585,6 +1588,7 @@ impl<'a> DInterfaceGenerator<'a> {
         let mut f = FunctionBindgen::new(self, &params);
         abi::call(
             f.r#gen.resolve,
+            world,
             abi::AbiVariant::GuestExport,
             abi::LiftLower::LiftArgsLowerResults,
             func,
@@ -1657,7 +1661,7 @@ impl<'a> DInterfaceGenerator<'a> {
             ));
 
             let mut f = FunctionBindgen::new(self, &params);
-            abi::post_return(f.r#gen.resolve, func, &mut f);
+            abi::post_return(f.r#gen.resolve, world, func, &mut f);
 
             let ret_area_decl = f.emit_ret_area_if_needed();
 

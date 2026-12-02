@@ -38,7 +38,7 @@ impl Opts {
 
 impl WorldGenerator for Markdown {
     fn preprocess(&mut self, resolve: &Resolve, world: WorldId) -> Result<()> {
-        self.sizes.fill(resolve)?;
+        self.sizes.fill(resolve, world)?;
 
         let world = &resolve.worlds[world];
         uwriteln!(

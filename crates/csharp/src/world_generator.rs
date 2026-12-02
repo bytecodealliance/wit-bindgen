@@ -48,6 +48,7 @@ pub struct CSharp {
     pub(crate) generated_future_types: HashSet<Option<Type>>,
     // Top level types that are bidirectional like enums, to save code size and not duplicate whene unnecessary.
     pub(crate) bidirectional_types_src: HashSet<String>,
+    pub(crate) world_id: Option<WorldId>,
 }
 
 impl CSharp {
@@ -171,7 +172,8 @@ impl WorldGenerator for CSharp {
             }
         });
         self.name = name.to_string();
-        self.sizes.fill(resolve)?;
+        self.world_id = Some(world);
+        self.sizes.fill(resolve, world)?;
         Ok(())
     }
 
