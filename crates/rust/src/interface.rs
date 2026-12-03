@@ -12,7 +12,8 @@ use std::fmt::Write as _;
 use std::mem;
 use wit_bindgen_core::abi::{self, AbiVariant, LiftLower};
 use wit_bindgen_core::{
-    AnonymousTypeGenerator, ChainingMode, Source, TypeInfo, dealias, symbol_name, uwrite, uwriteln,
+    AnonymousTypeGenerator, ChainingMode, Source, TypeInfo, dealias, make_external_component,
+    make_external_symbol, symbol_extensions, symbol_name, symmetric, uwrite, uwriteln,
     wit_parser::*,
 };
 
@@ -27,6 +28,7 @@ pub struct InterfaceGenerator<'a> {
     pub return_pointer_area_size: ArchitectureSize,
     pub return_pointer_area_align: Alignment,
     pub(super) needs_runtime_module: bool,
+    pub(super) needs_deallocate: bool,
 }
 
 /// A description of the "mode" in which a type is printed.
@@ -208,45 +210,85 @@ impl<'i> InterfaceGenerator<'i> {
         let rt = self.r#gen.runtime_path().to_string();
 
         for (resource, (trait_name, methods)) in traits.iter() {
-            uwriteln!(self.src, "pub trait {trait_name}: {rt}::Resource {{");
             let resource = resource.unwrap();
             let resource_name = self.resolve.types[resource].name.as_ref().unwrap();
+            if self.r#gen.opts.symmetric {
+                let resource_type = resource_name.to_pascal_case();
+                let resource_snake = resource_name.to_snake_case();
+                uwriteln!(
+                    self.src,
+                    r#"#[doc(hidden)]
+            #[allow(non_snake_case)]
+            pub unsafe fn _export_drop_{resource_snake}_cabi<T: {trait_name}>(arg0: usize) {{
+                #[cfg(target_arch = "wasm32")]
+                _rt::run_ctors_once();
+                {resource_type}::dtor::<T>(arg0 as *mut u8);
+            }}"#
+                );
+            }
+
+            uwriteln!(self.src, "pub trait {trait_name}: {rt}::Resource {{");
             let (_, interface_name) = interface.unwrap();
             let module = self.resolve.name_world_key(interface_name);
             let wasm_import_module = format!("[export]{module}");
+            let new_name = format!("[resource-new]{resource_name}");
+            let external_new =
+                make_external_symbol(&wasm_import_module, &new_name, AbiVariant::GuestImport);
+            let rep_name = format!("[resource-rep]{resource_name}");
+            let external_rep =
+                make_external_symbol(&wasm_import_module, &rep_name, AbiVariant::GuestImport);
+            let handle_type = if self.r#gen.opts.symmetric {
+                abi::WasmType::Pointer
+            } else {
+                abi::WasmType::I32
+            };
             let import_new = crate::declare_import(
                 &wasm_import_module,
-                &format!("[resource-new]{resource_name}"),
-                "new",
+                &new_name,
+                &external_new,
                 &[abi::WasmType::Pointer],
-                &[abi::WasmType::I32],
+                &[handle_type],
                 self.r#gen.runtime_path(),
+                self.r#gen.opts.symmetric,
             );
             let import_rep = crate::declare_import(
                 &wasm_import_module,
-                &format!("[resource-rep]{resource_name}"),
-                "rep",
-                &[abi::WasmType::I32],
+                &rep_name,
+                &external_rep,
+                &[handle_type],
                 &[abi::WasmType::Pointer],
                 self.r#gen.runtime_path(),
+                self.r#gen.opts.symmetric,
             );
+            // symmetric handles are the representation pointer itself
+            let (new_body, rep_body) = if self.r#gen.opts.symmetric {
+                ("val as usize".to_string(), "handle as *mut u8".to_string())
+            } else {
+                (
+                    format!("{import_new}\n    unsafe {{ {external_new}(val) as u32 }}"),
+                    format!("{import_rep}\n    unsafe {{ {external_rep}(handle as i32) }}"),
+                )
+            };
+            let handle_type = if self.r#gen.opts.symmetric {
+                "usize"
+            } else {
+                "u32"
+            };
             uwriteln!(
                 self.src,
                 r#"
 #[doc(hidden)]
-unsafe fn _resource_new(val: *mut u8) -> u32
+unsafe fn _resource_new(val: *mut u8) -> {handle_type}
     where Self: Sized
 {{
-    {import_new}
-    unsafe {{ new(val) as u32 }}
+    {new_body}
 }}
 
 #[doc(hidden)]
-fn _resource_rep(handle: u32) -> *mut u8
+fn _resource_rep(handle: {handle_type}) -> *mut u8
     where Self: Sized
 {{
-    {import_rep}
-    unsafe {{ rep(handle as i32) }}
+    {rep_body}
 }}
 
                     "#
@@ -303,6 +345,7 @@ unsafe fn resource_from_raw_(handle: *mut Self::Rep) -> Self::Rep
             for method in methods {
                 self.src.push_str(method);
             }
+
             uwriteln!(self.src, "}}");
         }
 
@@ -365,10 +408,27 @@ macro_rules! {macro_name} {{
                 }
             };
             let camel = name.to_upper_camel_case();
-            let attrs = self.core_export_attrs(&format!("{module}#[dtor]{name}"));
-            uwriteln!(
-                self.src,
-                r#"
+            let snake = name.to_snake_case();
+            if self.r#gen.opts.symmetric {
+                let dtor_symbol = make_external_symbol(
+                    &module,
+                    &(String::from("[resource-drop]") + &name),
+                    AbiVariant::GuestImport,
+                );
+                uwriteln!(
+                    self.src,
+                    r#"    #[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+    #[allow(non_snake_case)]
+    unsafe extern "C" fn {dtor_symbol}(arg0: usize) {{
+      $($path_to_types)*::_export_drop_{snake}_cabi::<<$ty as $($path_to_types)*::Guest>::{camel}>(arg0)
+    }}
+"#
+                );
+            } else {
+                let attrs = self.core_export_attrs(&format!("{module}#[dtor]{name}"));
+                uwriteln!(
+                    self.src,
+                    r#"
                 const _: () = {{
                     #[doc(hidden)]
                     {attrs}#[allow(non_snake_case)]
@@ -381,7 +441,8 @@ macro_rules! {macro_name} {{
                     }}
                 }};
                 "#
-            );
+                );
+            }
         }
         uwriteln!(self.src, "}};);");
         uwriteln!(self.src, "}}");
@@ -645,14 +706,12 @@ macro_rules! {macro_name} {{
         } else {
             (
                 ArchitectureSize {
-                    bytes: 0,
+                    bytes: if self.r#gen.opts.symmetric { 1 } else { 0 },
                     pointers: 0,
                 },
                 Alignment::default(),
             )
         };
-        let size = size.format_term(POINTER_SIZE_EXPRESSION, true);
-        let align = align.format(POINTER_SIZE_EXPRESSION);
         let lift;
         let lower;
         let dealloc_lists;
@@ -664,7 +723,14 @@ macro_rules! {macro_name} {{
                 true,
                 &module,
             );
-            lower = self.lower_to_memory("ptr", "value", &payload_type, &module);
+            lower = self.lower_to_memory(
+                "ptr",
+                "value",
+                &payload_type,
+                &module,
+                // symmetric readers take ownership of the payload
+                self.r#gen.opts.symmetric,
+            );
         } else {
             lift = format!("let _ = ptr;");
             lower = format!("let _ = (ptr, value);");
@@ -692,12 +758,12 @@ macro_rules! {macro_name} {{
             format!("unsafe fn dealloc_lists(ptr: *mut u8) {{ {dealloc_lists} }}");
         let mut lift_arg = "lift";
         let mut lower_arg = "lower";
-        let mut dealloc_lists_arg = "dealloc_lists";
+        let mut dealloc_lists_arg = "dealloc_lists,";
 
         if let PayloadFor::Stream = payload_for {
             lift_arg = "lift: Some(lift)";
             lower_arg = "lower: Some(lower)";
-            dealloc_lists_arg = "dealloc_lists: Some(dealloc_lists)";
+            dealloc_lists_arg = "dealloc_lists: Some(dealloc_lists),";
 
             let is_list_canonical = match payload_type {
                 Some(ty) => self.is_list_canonical(ty),
@@ -707,19 +773,33 @@ macro_rules! {macro_name} {{
             if is_list_canonical {
                 lift_arg = "lift: None";
                 lower_arg = "lower: None";
-                dealloc_lists_arg = "dealloc_lists: None";
+                dealloc_lists_arg = "dealloc_lists: None,";
                 lift_fn = String::new();
                 lower_fn = String::new();
                 dealloc_lists_fn = String::new();
             }
         }
+        let mut vtable_part1 = r#"
+            cancel_write,
+            cancel_read,
+            drop_writable,
+            drop_readable,"#;
+        let mut vtable_part2 = r#"
+            new,
+            start_read,
+            start_write,"#;
 
         let rt = self.r#gen.runtime_path();
-        let code = format!(
+        let mut code = format!(
             r#"
 #[doc(hidden)]
 #[allow(unused_unsafe)]
 pub mod vtable{ordinal} {{
+"#
+        );
+        if !self.r#gen.opts.symmetric {
+            code.push_str(&format!(
+                r#"
     // Work around a behavior of LLD where in a shared library when an address
     // is taken of an imported function that only shows up as a `GOT.func`
     // import which means there's not actual import for wit-component to
@@ -756,33 +836,38 @@ pub mod vtable{ordinal} {{
     unsafe extern "C" fn drop_readable(handle: u32) {{ unsafe {{ imports::drop_readable(handle) }} }}
     unsafe extern "C" fn start_read(handle: u32, ptr: *mut u8{start_extra_named}) -> u32 {{ unsafe {{ imports::start_read(handle, ptr{start_extra_arg}) }} }}
     unsafe extern "C" fn start_write(handle: u32, ptr: *const u8{start_extra_named}) -> u32 {{ unsafe {{ imports::start_write(handle, ptr{start_extra_arg}) }} }}
-
+"#
+            ));
+        } else {
+            dealloc_lists_arg = "";
+            vtable_part1 = "";
+            vtable_part2 = "";
+        }
+        code.push_str(&format!(
+            r#"
     {lift_fn}
     {lower_fn}
     {dealloc_lists_fn}
 
     pub static VTABLE: {async_support}::{camel}Vtable<{name}> = {async_support}::{camel}Vtable::<{name}> {{
-        cancel_write,
-        cancel_read,
-        drop_writable,
-        drop_readable,
-        {dealloc_lists_arg},
+        {vtable_part1}
+        {dealloc_lists_arg}
         layout: unsafe {{
             ::core::alloc::Layout::from_size_align_unchecked({size}, {align})
         }},
         {lift_arg},
         {lower_arg},
-        new,
-        start_read,
-        start_write,
+        {vtable_part2}
     }};
 
     impl super::{camel}Payload for {name} {{
         const VTABLE: &'static {async_support}::{camel}Vtable<Self> = &VTABLE;
     }}
 }}
-                        "#,
-        );
+"#,
+            size = size.format_term(POINTER_SIZE_EXPRESSION, true),
+            align = align.format(POINTER_SIZE_EXPRESSION),
+        ));
 
         let map = match payload_for {
             PayloadFor::Future => &mut self.r#gen.future_payloads,
@@ -817,9 +902,19 @@ pub mod vtable{ordinal} {{
         self.src.push_str("#[allow(unused_unsafe, clippy::all)]\n");
         let params = self.print_signature(func, async_, &sig, should_return_self);
         self.src.push_str("{\n");
+        if self.r#gen.opts.symmetric
+            && symmetric::has_non_canonical_list_rust(self.resolve, &func.params)
+        {
+            self.needs_deallocate = true;
+            let _ = self.path_to_std_alloc_module();
+            uwriteln!(
+                self.src,
+                "let mut _deallocate: Vec<(*mut u8, _rt::alloc::Layout)> = Vec::new();"
+            );
+        }
         self.src.push_str("unsafe {\n");
 
-        if async_ {
+        if async_ && !self.r#gen.opts.symmetric {
             self.generate_guest_import_body_async(
                 &self.wasm_import_module,
                 func,
@@ -831,6 +926,7 @@ pub mod vtable{ordinal} {{
                 &self.wasm_import_module,
                 func,
                 params,
+                async_,
                 should_return_self,
             );
         }
@@ -843,8 +939,17 @@ pub mod vtable{ordinal} {{
         }
     }
 
-    fn lower_to_memory(&mut self, address: &str, value: &str, ty: &Type, module: &str) -> String {
+    fn lower_to_memory(
+        &mut self,
+        address: &str,
+        value: &str,
+        ty: &Type,
+        module: &str,
+        handover: bool,
+    ) -> String {
+        let symmetric = self.r#gen.opts.symmetric;
         let mut f = FunctionBindgen::new(self, Vec::new(), module, true, None);
+        f.handover = handover;
         abi::lower_to_memory(
             f.r#gen.resolve,
             f.r#gen.world(),
@@ -852,6 +957,7 @@ pub mod vtable{ordinal} {{
             address.into(),
             value.into(),
             ty,
+            symmetric,
         );
         format!("unsafe {{ {} }}", String::from(f.src))
     }
@@ -895,9 +1001,16 @@ pub mod vtable{ordinal} {{
     }
 
     fn lift_from_memory(&mut self, address: &str, ty: &Type, module: &str) -> String {
+        let symmetric = self.r#gen.opts.symmetric;
         let mut f = FunctionBindgen::new(self, Vec::new(), module, true, None);
-        let result =
-            abi::lift_from_memory(f.r#gen.resolve, f.r#gen.world(), &mut f, address.into(), ty);
+        let result = abi::lift_from_memory(
+            f.r#gen.resolve,
+            f.r#gen.world(),
+            &mut f,
+            address.into(),
+            ty,
+            symmetric,
+        );
         format!("unsafe {{ {}\n{result} }}", String::from(f.src))
     }
 
@@ -906,17 +1019,26 @@ pub mod vtable{ordinal} {{
         module: &str,
         func: &Function,
         params: Vec<String>,
+        async_: bool,
         should_return_self: Option<ChainingMode>,
     ) {
         let mut f = FunctionBindgen::new(self, params, module, false, should_return_self);
         abi::call(
             f.r#gen.resolve,
             f.r#gen.world(),
-            AbiVariant::GuestImport,
-            LiftLower::LowerArgsLiftResults,
+            if async_ {
+                AbiVariant::GuestImportAsync
+            } else {
+                AbiVariant::GuestImport
+            },
+            if f.r#gen.r#gen.opts.symmetric {
+                LiftLower::Symmetric
+            } else {
+                LiftLower::LowerArgsLiftResults
+            },
             func,
             &mut f,
-            false,
+            async_,
         );
         let FunctionBindgen {
             needs_cleanup_list,
@@ -952,15 +1074,19 @@ pub mod vtable{ordinal} {{
         mut params: Vec<String>,
         should_return_self: Option<ChainingMode>,
     ) {
+        let symmetric = self.r#gen.opts.symmetric;
         let param_tys = func
             .params
             .iter()
             .map(|Param { ty, .. }| *ty)
             .collect::<Vec<_>>();
         let async_support = self.r#gen.async_support_path();
-        let sig = self
-            .resolve
-            .wasm_signature(self.world(), AbiVariant::GuestImportAsync, func);
+        let sig = self.resolve.wasm_signature_symmetric(
+            self.world(),
+            AbiVariant::GuestImportAsync,
+            func,
+            self.r#gen.opts.symmetric,
+        );
 
         // Generate `type ParamsLower`
         //
@@ -1064,6 +1190,7 @@ fn abi_layout(&mut self) -> ::core::alloc::Layout {{
             &sig.params,
             &sig.results,
             self.r#gen.runtime_path(),
+            self.r#gen.opts.symmetric,
         );
         let mut args = String::new();
         for i in 0..params_lower.len() {
@@ -1127,7 +1254,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
                     "let _param_ptr = unsafe {{ _ptr.add({}) }};\n",
                     offset.format(POINTER_SIZE_EXPRESSION)
                 );
-                let lower = self.lower_to_memory("_param_ptr", &name, ty, module);
+                let lower = self.lower_to_memory("_param_ptr", &name, ty, module, false);
                 start.push_str(&lower);
                 lowers.push(start);
                 param_lowers.push(name);
@@ -1144,6 +1271,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
                     &mut f,
                     name.clone(),
                     ty,
+                    symmetric,
                 ));
                 param_lowers.push(name);
             }
@@ -1244,7 +1372,11 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
             f.r#gen.resolve,
             f.r#gen.world(),
             variant,
-            LiftLower::LiftArgsLowerResults,
+            if f.r#gen.r#gen.opts.symmetric {
+                LiftLower::Symmetric
+            } else {
+                LiftLower::LiftArgsLowerResults
+            },
             func,
             &mut f,
             async_,
@@ -1253,9 +1385,16 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
             needs_cleanup_list,
             src,
             handle_decls,
+            task_started,
             ..
         } = f;
-        if async_ {
+        if async_ && task_started {
+            // `start_task` is part of `src`, after lifting the arguments
+            if needs_cleanup_list {
+                let vec = self.path_to_vec();
+                uwriteln!(self.src, "let mut cleanup_list = {vec}::new();");
+            }
+        } else if async_ {
             let async_support = self.r#gen.async_support_path();
             uwriteln!(self.src, "{async_support}::start_task(async move {{");
             uwriteln!(
@@ -1279,7 +1418,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
         }
         self.src.push_str("} }\n");
 
-        if async_ {
+        if async_ && !self.r#gen.opts.symmetric {
             let async_support = self.r#gen.async_support_path();
             uwrite!(
                 self.src,
@@ -1293,7 +1432,9 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
                     }}
                 "
             );
-        } else if abi::guest_export_needs_post_return(self.resolve, func) {
+        } else if abi::guest_export_needs_post_return(self.resolve, func)
+            && !self.r#gen.opts.symmetric
+        {
             uwrite!(
                 self.src,
                 "\
@@ -1333,30 +1474,81 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
             Identifier::World(_) => None,
             Identifier::StreamOrFuturePayload => unreachable!(),
         };
-        let export_name = func.legacy_core_export_name(wasm_module_export_name.as_deref());
-        let export_name = if async_ {
-            format!("[async-lift]{export_name}")
+        let export_prefix = self.r#gen.opts.export_prefix.as_deref().unwrap_or("");
+        let symmetric = self.r#gen.opts.symmetric;
+        let (export_name, attrs, fn_name) = if symmetric {
+            let (export_name, external_name) = if self.r#gen.opts.hash_in_symbol {
+                let export_name =
+                    func.standard32_core_export_name(wasm_module_export_name.as_deref());
+                let mut external_name = make_external_component(export_name.as_ref());
+                if let Some(export_prefix) = self.r#gen.opts.export_prefix.as_ref() {
+                    external_name.insert_str(0, export_prefix);
+                }
+                let hash = symmetric::hash(&self.resolve, func);
+                external_name += &format!("H{hash:016x}");
+                (export_name.to_string(), external_name)
+            } else {
+                let export_name = func.name.clone();
+                let mut external_name = make_external_symbol(
+                    &wasm_module_export_name.unwrap_or_default(),
+                    &func.name,
+                    AbiVariant::GuestImport,
+                ) + symbol_extensions(func);
+                if let Some(export_prefix) = self.r#gen.opts.export_prefix.as_ref() {
+                    external_name.insert_str(0, export_prefix);
+                }
+                (export_name, external_name)
+            };
+            let attrs = format!(
+                "#[cfg_attr(target_arch = \"wasm32\", unsafe(export_name = \"{export_prefix}{export_name}\"))]\n\
+                 #[cfg_attr(not(target_arch = \"wasm32\"), unsafe(no_mangle))]\n\
+                 #[allow(non_snake_case)]\n"
+            );
+            (export_name, attrs, external_name)
         } else {
-            export_name.to_string()
+            let export_name = func.legacy_core_export_name(wasm_module_export_name.as_deref());
+            let export_name = if async_ {
+                format!("[async-lift]{export_name}")
+            } else {
+                export_name.to_string()
+            };
+            let attrs = self.core_export_attrs(&export_name);
+            (export_name, attrs, format!("export_{name_snake}"))
         };
 
-        let attrs = self.core_export_attrs(&export_name);
         uwrite!(
             self.src,
             "\
-                {attrs}unsafe extern \"C\" fn export_{name_snake}\
+                {attrs}unsafe extern \"C\" fn {fn_name}\
 ",
         );
         let params = self.print_export_sig(func, async_);
+        // The symbol of an async function (suffix `A`) returns the event of its
+        // completion, `null` if it has completed. A sync lowered async function
+        // completes before it returns.
+        let returns_event = symmetric
+            && !async_
+            && !symbol_extensions(func).is_empty()
+            && self
+                .resolve
+                .wasm_signature_symmetric(self.world(), AbiVariant::GuestExport, func, true)
+                .results
+                .is_empty();
+        if returns_event {
+            self.push_str(" -> *mut u8");
+        }
         self.push_str(" {\n");
         uwriteln!(
             self.src,
             "unsafe {{ {path_to_self}::_export_{name_snake}_cabi::<{ty}>({}) }}",
             params.join(", ")
         );
+        if returns_event {
+            self.push_str("core::ptr::null_mut()\n");
+        }
         self.push_str("}\n");
 
-        if async_ {
+        if async_ && !symmetric {
             let attrs = self.core_export_attrs(&format!("[callback]{export_name}"));
             uwrite!(
                 self.src,
@@ -1368,7 +1560,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
                     }}
                 "
             );
-        } else if abi::guest_export_needs_post_return(self.resolve, func) {
+        } else if abi::guest_export_needs_post_return(self.resolve, func) && !symmetric {
             let attrs = self.core_export_attrs(&format!("cabi_post_{export_name}"));
             uwrite!(
                 self.src,
@@ -1412,7 +1604,12 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
         } else {
             AbiVariant::GuestExport
         };
-        let sig = self.resolve.wasm_signature(self.world(), variant, func);
+        let sig = self.resolve.wasm_signature_symmetric(
+            self.world(),
+            variant,
+            func,
+            self.r#gen.opts.symmetric,
+        );
         let mut params = Vec::new();
         for (i, param) in sig.params.iter().enumerate() {
             let name = format!("arg{i}");
@@ -2877,23 +3074,28 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
 
                     impl {camel} {{
                         #[doc(hidden)]
-                        pub unsafe fn from_handle(handle: u32) -> Self {{
+                        pub unsafe fn from_handle(handle: {handle_type}) -> Self {{
                             Self {{
                                 handle: unsafe {{ {resource}::from_handle(handle) }},
                             }}
                         }}
 
                         #[doc(hidden)]
-                        pub fn take_handle(&self) -> u32 {{
+                        pub fn take_handle(&self) -> {handle_type} {{
                             {resource}::take_handle(&self.handle)
                         }}
 
                         #[doc(hidden)]
-                        pub fn handle(&self) -> u32 {{
+                        pub fn handle(&self) -> {handle_type} {{
                             {resource}::handle(&self.handle)
                         }}
                     }}
-                "#
+                "#,
+                handle_type = if self.r#gen.opts.symmetric {
+                    "usize"
+                } else {
+                    "u32"
+                }
             );
             self.wasm_import_module.to_string()
         } else {
@@ -2947,19 +3149,19 @@ impl {camel} {{
     }}
 
     #[doc(hidden)]
-    pub unsafe fn from_handle(handle: u32) -> Self {{
+    pub unsafe fn from_handle(handle: {handle_type}) -> Self {{
         Self {{
             handle: unsafe {{ {resource}::from_handle(handle) }},
         }}
     }}
 
     #[doc(hidden)]
-    pub fn take_handle(&self) -> u32 {{
+    pub fn take_handle(&self) -> {handle_type} {{
         {resource}::take_handle(&self.handle)
     }}
 
     #[doc(hidden)]
-    pub fn handle(&self) -> u32 {{
+    pub fn handle(&self) -> {handle_type} {{
         {resource}::handle(&self.handle)
     }}
 
@@ -3025,31 +3227,58 @@ impl<'a> {camel}Borrow<'a>{{
        self.rep.cast()
     }}
 }}
-                "#
+                "#,
+                handle_type = if self.r#gen.opts.symmetric {
+                    "usize"
+                } else {
+                    "u32"
+                }
             );
-            format!("[export]{module}")
+            if self.r#gen.opts.symmetric {
+                module.clone()
+            } else {
+                format!("[export]{module}")
+            }
         };
 
         let wasm_resource = self.path_to_wasm_resource();
+        let drop_name = format!("[resource-drop]{name}");
+        let export_name =
+            make_external_symbol(&wasm_import_module, &drop_name, AbiVariant::GuestImport);
         let intrinsic = crate::declare_import(
             &wasm_import_module,
-            &format!("[resource-drop]{name}"),
-            "drop",
-            &[abi::WasmType::I32],
+            &drop_name,
+            &export_name,
+            &[if self.r#gen.opts.symmetric {
+                abi::WasmType::Pointer
+            } else {
+                abi::WasmType::I32
+            }],
             &[],
             self.r#gen.runtime_path(),
+            self.r#gen.opts.symmetric,
         );
         uwriteln!(
             self.src,
             r#"
                 unsafe impl {wasm_resource} for {camel} {{
                      #[inline]
-                     unsafe fn drop(_handle: u32) {{
-                         {intrinsic}
-                         unsafe {{ drop(_handle as i32); }}
+                     unsafe fn drop(_handle: {handle_type}) {{
+                             {intrinsic}
+                             unsafe {{ {export_name}(_handle{casting}) }};
                      }}
                 }}
-            "#
+            "#,
+            handle_type = if self.r#gen.opts.symmetric {
+                "usize"
+            } else {
+                "u32"
+            },
+            casting = if self.r#gen.opts.symmetric {
+                " as *mut u8"
+            } else {
+                " as i32"
+            },
         );
     }
 

@@ -1,4 +1,5 @@
 use crate::abi;
+use wit_parser::{Function, FunctionKind};
 
 fn hexdigit(v: u32) -> char {
     if v < 10 {
@@ -53,5 +54,19 @@ pub fn make_external_symbol(module_name: &str, name: &str, variant: abi::AbiVari
         );
         res.push_str(&make_external_component(name));
         res
+    }
+}
+
+pub fn symbol_extensions(func: &Function) -> &str {
+    if matches!(
+        func,
+        &Function {
+            kind: FunctionKind::AsyncFreestanding,
+            ..
+        }
+    ) {
+        "A"
+    } else {
+        ""
     }
 }

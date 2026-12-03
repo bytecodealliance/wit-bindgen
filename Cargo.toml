@@ -25,6 +25,7 @@ workspace = true
 
 [workspace]
 resolver = "3"
+members = ["crates/importlib"]
 
 [workspace.package]
 edition = "2024"
@@ -47,13 +48,13 @@ syn = { version = "3.0.5", features = ["printing"] }
 futures = "0.3.31"
 macro-string = "0.3.0"
 
-wat = "1.264.0"
-wasmparser = "0.264.0"
-wasm-encoder = "0.264.0"
-wasm-metadata = { version = "0.264.0", default-features = false }
-wit-parser = "0.264.0"
-wit-component = "0.264.0"
-wasm-compose = "0.264.0"
+wat = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
+wasmparser = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
+wasm-encoder = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
+wasm-metadata = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric", default-features = false }
+wit-parser = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
+wit-component = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
+wasm-compose = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
 
 wit-bindgen-core = { path = 'crates/core', version = '0.64.0' }
 wit-bindgen-c = { path = 'crates/c', version = '0.64.0' }
@@ -65,6 +66,7 @@ wit-bindgen-moonbit = { path = 'crates/moonbit', version = '0.64.0' }
 wit-bindgen-go = { path = 'crates/go', version = '0.64.0' }
 wit-bindgen-d = { path = 'crates/d', version = '0.64.0' }
 wit-bindgen-test = { path = 'crates/test', version = '0.64.0' }
+wit-bindgen-importlib = { path = 'crates/importlib', version = '0.64.0' }
 
 [workspace.lints.clippy]
 # The default set of lints in Clippy is viewed as "too noisy" right now so
@@ -97,6 +99,7 @@ wit-bindgen-csharp = { workspace = true, features = ['clap'], optional = true }
 wit-bindgen-go = { workspace = true, features = ['clap'], optional = true }
 wit-bindgen-d = { workspace = true, features = ['clap'], optional = true }
 wit-bindgen-test = { workspace = true }
+wit-bindgen-importlib = { workspace = true, features = ['clap'] }
 wit-component = { workspace = true }
 wasm-encoder = { workspace = true }
 env_logger = "0.11.7"

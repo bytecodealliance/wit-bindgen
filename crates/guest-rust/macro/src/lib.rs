@@ -90,6 +90,11 @@ impl Parse for Config {
         let mut method_chaining_configured = false;
         let mut debug = None;
 
+        #[cfg(feature = "symmetric")]
+        {
+            opts.symmetric = true;
+        }
+
         if input.peek(token::Brace) {
             let content;
             syn::braced!(content in input);
@@ -137,6 +142,9 @@ impl Parse for Config {
                     Opt::BitflagsPath(path) => opts.bitflags_path = Some(path.value()),
                     Opt::Stubs => {
                         opts.stubs = true;
+                    }
+                    Opt::Wasm64 => {
+                        opts.wasm64 = true;
                     }
                     Opt::ExportPrefix(prefix) => opts.export_prefix = Some(prefix.value()),
                     Opt::AdditionalDerives(paths) => {
@@ -188,6 +196,12 @@ impl Parse for Config {
                     Opt::DisableCustomSectionLinkHelpers(disable) => {
                         opts.disable_custom_section_link_helpers = disable.value();
                     }
+                    Opt::Symmetric(enable) => {
+                        opts.symmetric = enable.value();
+                    }
+                    Opt::InvertDirection(enable) => {
+                        opts.invert_direction = enable.value();
+                    }
                     Opt::Debug(dir) => {
                         debug = Some(dir);
                     }
@@ -197,6 +211,12 @@ impl Parse for Config {
                         }
                         sync_configured = true;
                         opts.async_ = val;
+                    }
+                    Opt::LinkName(name) => {
+                        if opts.link_name.is_some() {
+                            return Err(Error::new(name.span(), "cannot specify second link_name"));
+                        }
+                        opts.link_name = Some(name.value());
                     }
                     Opt::ChainableMethods(val, span) => {
                         if method_chaining_configured {
@@ -330,7 +350,12 @@ impl Config {
     fn expand(mut self) -> Result<TokenStream> {
         let debug_output_dir = self.debug_output_dir()?;
         let mut files = Default::default();
+        // for testing the symmetric ABI (modify guest code)
+        if std::env::var("SYMMETRIC_ABI").is_ok() {
+            self.opts.symmetric = true;
+        }
         let mut generator = self.opts.build();
+        generator.apply_resolve_options(&mut self.resolve, &mut self.world);
         generator
             .generate(&mut self.resolve, self.world, &mut files)
             .map_err(|e| anyhow_to_syn(Span::call_site(), e, None))?;
@@ -408,11 +433,15 @@ mod kw {
     syn::custom_keyword!(default_bindings_module);
     syn::custom_keyword!(export_macro_name);
     syn::custom_keyword!(pub_export_macro);
+    syn::custom_keyword!(wasm64);
     syn::custom_keyword!(generate_unused_types);
     syn::custom_keyword!(features);
     syn::custom_keyword!(disable_custom_section_link_helpers);
+    syn::custom_keyword!(symmetric);
+    syn::custom_keyword!(invert_direction);
     syn::custom_keyword!(imports);
     syn::custom_keyword!(debug);
+    syn::custom_keyword!(link_name);
     syn::custom_keyword!(chainable_methods);
     syn::custom_keyword!(sync);
     syn::custom_keyword!(merge_structurally_equal_types);
@@ -493,9 +522,13 @@ enum Opt {
     DefaultBindingsModule(syn::LitStr),
     ExportMacroName(syn::LitStr),
     PubExportMacro(syn::LitBool),
+    Wasm64,
     GenerateUnusedTypes(syn::LitBool),
     Features(Vec<syn::LitStr>),
     DisableCustomSectionLinkHelpers(syn::LitBool),
+    Symmetric(syn::LitBool),
+    InvertDirection(syn::LitBool),
+    LinkName(syn::LitStr),
     Sync(AsyncFilterSet, Span),
     Debug(syn::LitStr),
     ChainableMethods(ChainableMethodFilterSet, Span),
@@ -596,6 +629,9 @@ impl Parse for Opt {
         } else if l.peek(kw::stubs) {
             input.parse::<kw::stubs>()?;
             Ok(Opt::Stubs)
+        } else if l.peek(kw::wasm64) {
+            input.parse::<kw::wasm64>()?;
+            Ok(Opt::Wasm64)
         } else if l.peek(kw::export_prefix) {
             input.parse::<kw::export_prefix>()?;
             input.parse::<Token![:]>()?;
@@ -680,6 +716,14 @@ impl Parse for Opt {
             input.parse::<kw::disable_custom_section_link_helpers>()?;
             input.parse::<Token![:]>()?;
             Ok(Opt::DisableCustomSectionLinkHelpers(input.parse()?))
+        } else if l.peek(kw::symmetric) {
+            input.parse::<kw::symmetric>()?;
+            input.parse::<Token![:]>()?;
+            Ok(Opt::Symmetric(input.parse()?))
+        } else if l.peek(kw::invert_direction) {
+            input.parse::<kw::invert_direction>()?;
+            input.parse::<Token![:]>()?;
+            Ok(Opt::InvertDirection(input.parse()?))
         } else if l.peek(kw::debug) {
             input.parse::<kw::debug>()?;
             input.parse::<Token![:]>()?;
@@ -711,6 +755,10 @@ impl Parse for Opt {
                 }
             }
             Ok(Opt::Sync(set, span))
+        } else if l.peek(kw::link_name) {
+            input.parse::<kw::link_name>()?;
+            input.parse::<Token![:]>()?;
+            Ok(Opt::LinkName(input.parse()?))
         } else if input.peek(Token![async]) {
             let span = input.parse::<Token![async]>()?.span;
             Err(Error::new(

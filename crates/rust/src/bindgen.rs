@@ -5,8 +5,11 @@ use crate::{
 use heck::*;
 use std::fmt::Write as _;
 use std::mem;
-use wit_bindgen_core::abi::{Bindgen, Instruction, LiftLower, WasmType};
-use wit_bindgen_core::{ChainingMode, Source, dealias, uwrite, uwriteln, wit_parser::*};
+use wit_bindgen_core::abi::{AbiVariant, Bindgen, Instruction, LiftLower, WasmType};
+use wit_bindgen_core::{
+    ChainingMode, Source, dealias, make_external_component, make_external_symbol,
+    symbol_extensions, uwrite, uwriteln, wit_parser::*,
+};
 
 pub(super) struct FunctionBindgen<'a, 'b> {
     pub r#gen: &'b mut InterfaceGenerator<'a>,
@@ -20,7 +23,13 @@ pub(super) struct FunctionBindgen<'a, 'b> {
     pub import_return_pointer_area_size: ArchitectureSize,
     pub import_return_pointer_area_align: Alignment,
     pub handle_decls: Vec<String>,
+    /// Symmetric async exports: the code calling `start_task` was generated
+    /// (after lifting the arguments), the caller only has to close it.
+    pub task_started: bool,
     always_owned: bool,
+    /// The lowered values are handed over to the receiver (the payload of a
+    /// symmetric future or stream), they must neither be freed nor borrowed.
+    pub(super) handover: bool,
     return_self: Option<ChainingMode>,
 }
 
@@ -46,7 +55,9 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             import_return_pointer_area_size: Default::default(),
             import_return_pointer_area_align: Default::default(),
             handle_decls: Vec::new(),
+            task_started: false,
             always_owned,
+            handover: false,
             return_self,
         }
     }
@@ -58,9 +69,34 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
         }
     }
 
-    fn declare_import(&mut self, name: &str, params: &[WasmType], results: &[WasmType]) -> String {
-        let tmp = self.tmp();
-        let rust_name = format!("wit_import{tmp}");
+    fn declare_import(
+        &mut self,
+        module_prefix: &str,
+        name: &str,
+        params: &[WasmType],
+        results: &[WasmType],
+        func: Option<&Function>,
+    ) -> String {
+        let rust_name = String::from(module_prefix)
+            + &if self.r#gen.r#gen.opts.symmetric
+                && func.is_some()
+                && self.r#gen.r#gen.opts.hash_in_symbol
+            {
+                let func = func.unwrap();
+                let hash = wit_bindgen_core::symmetric::hash(self.r#gen.resolve, func);
+                make_external_component(
+                    func.standard32_core_export_name(Some(self.wasm_import_module))
+                        .as_ref(),
+                ) + &format!("H{hash:016x}")
+            } else {
+                make_external_symbol(self.wasm_import_module, name, AbiVariant::GuestImport)
+                    + func.map_or("", symbol_extensions)
+            };
+        if let Some(library) = &self.r#gen.r#gen.opts.link_name {
+            self.src.push_str(&format!(
+                "\n#[cfg_attr(not(target_arch = \"wasm32\"), link(name = \"{library}\"))]"
+            ));
+        }
         self.src.push_str(&crate::declare_import(
             self.wasm_import_module,
             name,
@@ -68,6 +104,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             params,
             results,
             self.r#gen.r#gen.runtime_path(),
+            self.r#gen.r#gen.opts.symmetric,
         ));
         rust_name
     }
@@ -173,6 +210,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             || match self.lift_lower() {
                 LiftLower::LowerArgsLiftResults => false,
                 LiftLower::LiftArgsLowerResults => true,
+                LiftLower::Symmetric => todo!(),
             };
         self.r#gen.type_path(id, owned)
     }
@@ -382,7 +420,14 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 ..
             } => {
                 let op = &operands[0];
-                let result = format!("({op}).take_handle() as i32");
+                let result = format!(
+                    "({op}).take_handle(){cast}",
+                    cast = if self.r#gen.r#gen.opts.symmetric {
+                        " as *mut u8"
+                    } else {
+                        " as i32"
+                    }
+                );
                 results.push(result);
             }
 
@@ -391,7 +436,14 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 ..
             } => {
                 let op = &operands[0];
-                results.push(format!("({op}).handle() as i32"))
+                results.push(format!(
+                    "({op}).handle(){cast}",
+                    cast = if self.r#gen.r#gen.opts.symmetric {
+                        " as *mut u8"
+                    } else {
+                        " as i32"
+                    }
+                ))
             }
 
             Instruction::HandleLift { handle, .. } => {
@@ -405,19 +457,38 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
                 let name = self.r#gen.type_path(dealiased_resource, true);
                 let result = if is_own {
-                    format!("{name}::from_handle({op} as u32)")
-                } else if self.r#gen.is_exported_resource(*resource) {
                     format!(
-                        "{name}Borrow::lift(core::ptr::with_exposed_provenance({op} as u32 as usize))"
+                        "{name}::from_handle({op}{cast})",
+                        cast = if self.r#gen.r#gen.opts.symmetric {
+                            " as usize"
+                        } else {
+                            " as u32"
+                        }
+                    )
+                } else if self.r#gen.is_exported_resource(*resource) {
+                    // the symmetric ABI passes the pointer itself (usize), the
+                    // canonical ABI an i32 which is zero extended
+                    format!(
+                        "{name}Borrow::lift(core::ptr::with_exposed_provenance({op}{cast} as usize))",
+                        cast = if self.r#gen.r#gen.opts.symmetric {
+                            ""
+                        } else {
+                            " as u32"
+                        }
                     )
                 } else {
                     let tmp = format!("handle{}", self.tmp());
                     self.handle_decls.push(format!("let {tmp};"));
                     format!(
                         "{{\n
-                            {tmp} = {name}::from_handle({op} as u32);
+                            {tmp} = {name}::from_handle({op}{cast});
                             &{tmp}
-                        }}"
+                        }}",
+                        cast = if self.r#gen.r#gen.opts.symmetric {
+                            " as usize"
+                        } else {
+                            " as u32"
+                        }
                     )
                 };
                 results.push(result);
@@ -425,7 +496,11 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
             Instruction::FutureLower { .. } => {
                 let op = &operands[0];
-                results.push(format!("({op}).take_handle() as i32"))
+                if self.r#gen.r#gen.opts.symmetric {
+                    results.push(format!("({op}).take_handle() as *mut u8"))
+                } else {
+                    results.push(format!("({op}).take_handle() as i32"))
+                }
             }
 
             Instruction::FutureLift { payload, .. } => {
@@ -436,15 +511,24 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     None => "()".to_string(),
                 };
                 let path = self.r#gen.path_to_root();
+                let recast = if self.r#gen.r#gen.opts.symmetric {
+                    ""
+                } else {
+                    " as u32"
+                };
                 results.push(format!(
                     "{async_support}::FutureReader::new\
-                     ({op} as u32, &<{name} as {path}wit_future::FuturePayload>::VTABLE)"
-                ))
+                        ({op}{recast}, &<{name} as {path}wit_future::FuturePayload>::VTABLE)"
+                ));
             }
 
             Instruction::StreamLower { .. } => {
                 let op = &operands[0];
-                results.push(format!("({op}).take_handle() as i32"))
+                if self.r#gen.r#gen.opts.symmetric {
+                    results.push(format!("({op}).take_handle() as *mut u8"))
+                } else {
+                    results.push(format!("({op}).take_handle() as i32"))
+                }
             }
 
             Instruction::StreamLift { payload, .. } => {
@@ -455,9 +539,14 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     None => "()".to_string(),
                 };
                 let path = self.r#gen.path_to_root();
+                let recast = if self.r#gen.r#gen.opts.symmetric {
+                    ""
+                } else {
+                    " as u32"
+                };
                 results.push(format!(
                     "{async_support}::StreamReader::new\
-                     ({op} as u32, &<{name} as {path}wit_stream::StreamPayload>::VTABLE)"
+                     ({op}{recast}, &<{name} as {path}wit_stream::StreamPayload>::VTABLE)"
                 ))
             }
 
@@ -657,18 +746,38 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 let ptr = format!("ptr{tmp}");
                 let len = format!("len{tmp}");
                 let vec = self.r#gen.path_to_vec();
-                if realloc.is_none() {
-                    self.push_str(&format!("let {} = {};\n", val, operands[0]));
-                } else {
+                // The callee reads borrowed values after the lowering code has finished
+                // (e.g. the strings of a list), so they must outlive the loop lowering them.
+                let keepalive = !self.handover
+                    && self.r#gen.needs_deallocate
+                    && self.r#gen.in_import
+                    && self.r#gen.r#gen.opts.symmetric;
+                if keepalive {
+                    let rt = self.r#gen.r#gen.runtime_path().to_string();
                     let op0 = operands.pop().unwrap();
                     self.push_str(&format!(
-                        "let {val} = <_ as Into<{vec}<_>>>::into({op0}).into_boxed_slice();\n"
+                        "let ({ptr}, {len}) = {rt}::keep_alive({op0}, &mut _deallocate);\n"
                     ));
-                }
-                self.push_str(&format!("let {ptr} = {val}.as_ptr().cast::<u8>();\n"));
-                self.push_str(&format!("let {len} = {val}.len();\n"));
-                if realloc.is_some() {
-                    self.push_str(&format!("::core::mem::forget({val});\n"));
+                } else {
+                    if !self.handover
+                        && (realloc.is_none()
+                            || (self.r#gen.in_import && self.r#gen.r#gen.opts.symmetric))
+                    {
+                        self.push_str(&format!("let {} = {};\n", val, operands[0]));
+                    } else {
+                        let op0 = operands.pop().unwrap();
+                        self.push_str(&format!(
+                            "let {val} = <_ as Into<{vec}<_>>>::into({op0}).into_boxed_slice();\n"
+                        ));
+                    }
+                    self.push_str(&format!("let {ptr} = {val}.as_ptr().cast::<u8>();\n",));
+                    self.push_str(&format!("let {len} = {val}.len();\n",));
+                    if self.handover
+                        || (realloc.is_some()
+                            && !(self.r#gen.in_import && self.r#gen.r#gen.opts.symmetric))
+                    {
+                        self.push_str(&format!("::core::mem::forget({val});\n"));
+                    }
                 }
                 results.push(format!("{ptr}.cast_mut()"));
                 results.push(len);
@@ -677,49 +786,98 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             Instruction::ListCanonLift { .. } => {
                 let tmp = self.tmp();
                 let len = format!("len{tmp}");
-                self.push_str(&format!("let {} = {};\n", len, operands[1]));
+                self.push_str(&format!("let {len} = {};\n", operands[1]));
+                let ptr = operands[0].clone();
                 let vec = self.r#gen.path_to_vec();
-                let result = format!(
-                    "<_ as From<{vec}<_>>>::from({vec}::from_raw_parts({}.cast(), {1}, {1}))",
-                    operands[0], len
-                );
-                results.push(result);
+                let result = if !self.r#gen.r#gen.opts.symmetric || self.r#gen.in_import {
+                    format!(
+                        "<_ as From<{vec}<_>>>::from({vec}::from_raw_parts({ptr}.cast(), {len}, {len}))"
+                    )
+                } else {
+                    format!("unsafe {{ std::slice::from_raw_parts({ptr}.cast(), {len}) }}.to_vec()")
+                };
+                if self.r#gen.r#gen.opts.symmetric {
+                    results.push(format!(
+                        "if {len} == 0 {{ {vec}::new() }} else {{ {result} }}"
+                    ));
+                } else {
+                    results.push(result);
+                }
             }
 
             Instruction::StringLower { realloc } => {
                 let tmp = self.tmp();
-                let val = format!("vec{tmp}");
-                let ptr = format!("ptr{tmp}");
-                let len = format!("len{tmp}");
-                if realloc.is_none() {
-                    self.push_str(&format!("let {} = {};\n", val, operands[0]));
+                let val = format!("vec{tmp}",);
+                let ptr = format!("ptr{tmp}",);
+                let len = format!("len{tmp}",);
+                // see `ListCanonLower`
+                let keepalive = !self.handover
+                    && self.r#gen.needs_deallocate
+                    && self.r#gen.in_import
+                    && self.r#gen.r#gen.opts.symmetric;
+                if keepalive {
+                    let rt = self.r#gen.r#gen.runtime_path().to_string();
+                    self.push_str(&format!(
+                        "let ({ptr}, {len}) = {rt}::keep_alive({}, &mut _deallocate);\n",
+                        operands[0]
+                    ));
                 } else {
-                    let op0 = format!("{}.into_bytes()", operands[0]);
-                    self.push_str(&format!("let {val} = ({op0}).into_boxed_slice();\n"));
-                }
-                self.push_str(&format!("let {ptr} = {val}.as_ptr().cast::<u8>();\n"));
-                self.push_str(&format!("let {len} = {val}.len();\n"));
-                if realloc.is_some() {
-                    self.push_str(&format!("::core::mem::forget({val});\n"));
+                    if !self.handover
+                        && (realloc.is_none()
+                            || (self.r#gen.in_import && self.r#gen.r#gen.opts.symmetric))
+                    {
+                        self.push_str(&format!("let {} = {};\n", val, operands[0]));
+                    } else {
+                        let op0 = format!("{}.into_bytes()", operands[0]);
+                        self.push_str(&format!("let {val} = ({op0}).into_boxed_slice();\n"));
+                    }
+                    self.push_str(&format!("let {ptr} = {val}.as_ptr().cast::<u8>();\n"));
+                    self.push_str(&format!("let {len} = {val}.len();\n",));
+                    if self.handover
+                        || (realloc.is_some()
+                            && !(self.r#gen.in_import && self.r#gen.r#gen.opts.symmetric))
+                    {
+                        self.push_str(&format!("::core::mem::forget({val});\n"));
+                    }
                 }
                 results.push(format!("{ptr}.cast_mut()"));
                 results.push(len);
             }
 
             Instruction::StringLift => {
-                let vec = self.r#gen.path_to_vec();
                 let tmp = self.tmp();
                 let len = format!("len{tmp}");
                 uwriteln!(self.src, "let {len} = {};", operands[1]);
-                uwriteln!(
-                    self.src,
-                    "let bytes{tmp} = {vec}::from_raw_parts({}.cast(), {len}, {len});",
-                    operands[0],
-                );
-                if self.r#gen.r#gen.opts.raw_strings {
-                    results.push(format!("bytes{tmp}"));
+                if self.r#gen.r#gen.opts.symmetric && !self.r#gen.in_import {
+                    uwriteln!(
+                        self.src,
+                        "let string{tmp} = String::from(std::str::from_utf8(std::slice::from_raw_parts({}, {len})).unwrap());",
+                        operands[0],
+                    );
+                    results.push(format!("string{tmp}"));
                 } else {
-                    results.push(format!("{}(bytes{tmp})", self.r#gen.path_to_string_lift()));
+                    let vec = self.r#gen.path_to_vec();
+                    if self.r#gen.r#gen.opts.symmetric {
+                        // symmetric must not access zero page memory
+                        uwriteln!(
+                            self.src,
+                            "let bytes{tmp} = if {len}>0 {{
+                               {vec}::from_raw_parts({}.cast(), {len}, {len})
+                            }} else {{ Default::default() }};",
+                            operands[0]
+                        );
+                    } else {
+                        uwriteln!(
+                            self.src,
+                            "let bytes{tmp} = {vec}::from_raw_parts({}.cast(), {len}, {len});",
+                            operands[0],
+                        );
+                    }
+                    if self.r#gen.r#gen.opts.raw_strings {
+                        results.push(format!("bytes{tmp}"));
+                    } else {
+                        results.push(format!("{}(bytes{tmp})", self.r#gen.path_to_string_lift()));
+                    }
                 }
             }
 
@@ -747,7 +905,21 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 self.push_str(&format!(
                     "let ({result}, {cleanup}) = {rt}::Cleanup::new({layout});"
                 ));
-                if realloc.is_none() {
+                // `needs_deallocate` is only set while generating an imported function with list
+                // parameters; the payload code of futures and streams has no `_deallocate` list.
+                if self.r#gen.r#gen.opts.symmetric
+                    && self.r#gen.in_import
+                    && self.r#gen.needs_deallocate
+                {
+                    self.push_str(&format!(
+                        "if !{result}.is_null() {{ _deallocate.push(({result}, {layout})); }}\n"
+                    ));
+                }
+                // self.push_str(&format!(
+                //     "if ptr.is_null()\n{{\n{alloc}::handle_alloc_error({layout});\n}}\nptr\n}}",
+                // ));
+                // self.push_str("else {\n::core::ptr::null_mut()\n};\n");
+                if realloc.is_none() && !self.handover {
                     // If an allocator isn't requested then we must clean up the
                     // allocation ourselves since our callee isn't taking
                     // ownership.
@@ -800,7 +972,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 self.push_str(&format!(
                     "let ({result}, {cleanup}) = {rt}::Cleanup::new({layout});"
                 ));
-                if realloc.is_none() {
+                if realloc.is_none() && !self.handover {
                     self.cleanup(&cleanup);
                 } else {
                     uwriteln!(
@@ -870,12 +1042,14 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 uwriteln!(self.src, "{result}.push(e{tmp});");
                 uwriteln!(self.src, "}}");
                 results.push(result);
-                let dealloc = self.r#gen.path_to_cabi_dealloc();
-                self.push_str(&format!(
-                    "{dealloc}({base}, {len} * {size}, {align});\n",
-                    size = size.format(POINTER_SIZE_EXPRESSION),
-                    align = align.format(POINTER_SIZE_EXPRESSION)
-                ));
+                if !self.r#gen.r#gen.opts.symmetric || self.r#gen.in_import {
+                    let dealloc = self.r#gen.path_to_cabi_dealloc();
+                    self.push_str(&format!(
+                        "{dealloc}({base}, {len} * {size}, {align});\n",
+                        size = size.format(POINTER_SIZE_EXPRESSION),
+                        align = align.format(POINTER_SIZE_EXPRESSION)
+                    ));
+                }
             }
 
             Instruction::MapLift { key, value, .. } => {
@@ -927,29 +1101,84 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
             Instruction::IterBasePointer => results.push("base".to_string()),
 
-            Instruction::CallWasm { name, sig, .. } => {
-                let func = self.declare_import(name, &sig.params, &sig.results);
+            Instruction::CallWasm {
+                name,
+                sig,
+                module_prefix,
+                func,
+                ..
+            } => {
+                let module_prefix = if let Some(prefix) = self.r#gen.r#gen.import_prefix.as_ref() {
+                    let combined_prefix = prefix.clone() + module_prefix;
+                    std::borrow::Cow::Owned(combined_prefix)
+                } else {
+                    std::borrow::Cow::Borrowed(*module_prefix)
+                };
+                let funcname = self.declare_import(
+                    module_prefix.as_ref(),
+                    name,
+                    &sig.params,
+                    &sig.results,
+                    Some(func),
+                );
 
                 // ... then call the function with all our operands
-                if !sig.results.is_empty() {
+                let async_ = matches!(func.kind, FunctionKind::AsyncFreestanding)
+                    && !sig.results.is_empty()
+                    && self.r#gen.r#gen.opts.symmetric;
+                if async_ {
+                    self.push_str("wit_bindgen::rt::async_support::await_result(move || unsafe {");
+                    results.push(String::new());
+                } else if !sig.results.is_empty() {
                     self.push_str("let ret = ");
                     results.push("ret".to_string());
                 }
-                self.push_str(&func);
+                self.push_str(&funcname);
                 self.push_str("(");
                 self.push_str(&operands.join(", "));
-                self.push_str(");\n");
+                if async_ {
+                    self.push_str(")}).await;\n");
+                } else {
+                    self.push_str(");\n");
+                }
+                if self.r#gen.needs_deallocate {
+                    self.push_str(&format!("for (ptr,layout) in _deallocate.drain(..) {{ _rt::alloc::dealloc(ptr, layout); }}\n"));
+                    self.r#gen.needs_deallocate = false;
+                }
             }
 
             Instruction::CallInterface { func, async_ } => {
-                let prev_src = mem::replace(self.src.as_mut_string(), String::new());
+                let mut prev_src = mem::replace(self.src.as_mut_string(), String::new());
+
+                // Symmetric async exports: the arguments are lifted before the
+                // task is created (by `start_task`), so the task owns them even
+                // before it starts (it can be queued by backpressure), and
+                // dropping it when it is cancelled drops them. Not done for
+                // borrowed handles of imported resources (`handle_decls`), those
+                // stay inside of the task.
+                let mut call_operands = operands.clone();
+                if self.r#gen.r#gen.opts.symmetric && *async_ && self.handle_decls.is_empty() {
+                    self.push_str(&mem::take(&mut prev_src));
+                    for operand in call_operands.iter_mut() {
+                        let param = format!("param{}", self.tmp());
+                        uwriteln!(self.src, "let {param} = {operand};");
+                        *operand = param;
+                    }
+                    let async_support = self.r#gen.r#gen.async_support_path();
+                    uwriteln!(self.src, "{async_support}::start_task(async move {{");
+                    uwriteln!(
+                        self.src,
+                        "let _task_cancel = {async_support}::TaskCancelOnDrop::new();"
+                    );
+                    self.task_started = true;
+                }
 
                 self.let_results(usize::from(func.result.is_some()), results);
                 // If this function has a result and it's async, then after
                 // this instruction the result is going to be lowered. This
                 // lowering must happen in terms of `&T`, so force the result
                 // of this expression to have `&` in front.
-                if func.result.is_some() && *async_ {
+                if func.result.is_some() && *async_ && !self.r#gen.r#gen.opts.symmetric {
                     self.push_str("&");
                 }
 
@@ -1014,7 +1243,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     }
                 };
                 self.push_str("(");
-                for (i, operand) in operands.iter().enumerate() {
+                for (i, operand) in call_operands.iter().enumerate() {
                     if i > 0 {
                         self.push_str(", ");
                     }
@@ -1051,7 +1280,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             }
 
             Instruction::AsyncTaskReturn { name, params } => {
-                let func = self.declare_import(name, params, &[]);
+                let func = self.declare_import("", name, params, &[], None);
 
                 uwriteln!(self.src, "_task_cancel.forget();");
                 uwriteln!(self.src, "{func}({});", operands.join(", "));

@@ -53,7 +53,7 @@ impl LanguageMethods for Csharp {
         )
     }
 
-    fn prepare(&self, runner: &mut Runner) -> Result<()> {
+    fn prepare(&self, runner: &mut Runner, _: &str) -> Result<()> {
         runner.run_command(dotnet().arg("--version"))?;
 
         Ok(())
