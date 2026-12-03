@@ -1,6 +1,6 @@
 import wit.foo.bar.runner;
 
-import wit.foo.bar.component.common : UnusedEnum, UnusedRecord, UnusedVariant;
+import wit.foo.bar.component.imports : UnusedEnum, UnusedRecord, UnusedVariant;
 
 import wit.common;
 

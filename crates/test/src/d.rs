@@ -36,7 +36,6 @@ impl LanguageMethods for D {
             || name == "map.wit"
             || name == "map-in-world.wit"
             || name == "map-named-wit-map.wit"
-            || name == "issue1642.wit"
     }
 
     fn default_bindgen_args_for_codegen(&self) -> &[&str] {
