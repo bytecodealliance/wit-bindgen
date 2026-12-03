@@ -127,6 +127,8 @@ pub struct MoonBit {
     export_ns: Ns,
 
     async_support: AsyncSupport,
+
+    world_id: Option<WorldId>,
 }
 
 impl MoonBit {
@@ -235,7 +237,8 @@ impl WorldGenerator for MoonBit {
                 format!("{}/{}", package.namespace, package.name)
             }))
             .unwrap_or("generated".into());
-        self.sizes.fill(resolve)?;
+        self.world_id = Some(world);
+        self.sizes.fill(resolve, world)?;
         Ok(())
     }
 
@@ -575,6 +578,10 @@ struct InterfaceGenerator<'a> {
 }
 
 impl InterfaceGenerator<'_> {
+    fn world(&self) -> WorldId {
+        self.world_gen.world_id.unwrap()
+    }
+
     fn emit_derives(&mut self, contains_endpoint: bool) -> Vec<&'static str> {
         let traits = [
             ("Debug", self.derive_opts.derive_debug),
@@ -624,7 +631,7 @@ impl InterfaceGenerator<'_> {
         );
         let variant = async_plan.abi_variant();
         let endpoint_plan = self.import_async_function_plan(self.interface, func);
-        let wasm_sig = self.resolve.wasm_signature(variant, func);
+        let wasm_sig = self.resolve.wasm_signature(self.world(), variant, func);
         let mbt_sig = self.world_gen.pkg_resolver.mbt_sig(self.name, func, false);
         let (src, needs_cleanup_list, endpoint_state) = if async_plan.is_async() {
             let body = self.generate_async_import_body(&endpoint_plan, func, &mbt_sig, &wasm_sig);
@@ -646,6 +653,7 @@ impl InterfaceGenerator<'_> {
 
             abi::call(
                 bindgen.interface_gen.resolve,
+                bindgen.interface_gen.world(),
                 AbiVariant::GuestImport,
                 LiftLower::LowerArgsLiftResults,
                 func,
@@ -712,7 +720,7 @@ impl InterfaceGenerator<'_> {
             func,
         );
         let variant = async_plan.abi_variant();
-        let sig = self.resolve.wasm_signature(variant, func);
+        let sig = self.resolve.wasm_signature(self.world(), variant, func);
         let mbt_sig = self.world_gen.pkg_resolver.mbt_sig(self.name, func, false);
         let func_sig = self.sig_string(func, &mbt_sig, async_plan.signature_is_async());
 
@@ -733,6 +741,7 @@ impl InterfaceGenerator<'_> {
 
         abi::call(
             bindgen.interface_gen.resolve,
+            bindgen.interface_gen.world(),
             variant,
             LiftLower::LiftArgsLowerResults,
             func,
@@ -848,7 +857,12 @@ impl InterfaceGenerator<'_> {
                 (0..sig.results.len()).map(|i| format!("p{i}")).collect(),
             );
 
-            abi::post_return(bindgen.interface_gen.resolve, func, &mut bindgen);
+            abi::post_return(
+                bindgen.interface_gen.resolve,
+                bindgen.interface_gen.world(),
+                func,
+                &mut bindgen,
+            );
 
             let src = bindgen.src;
 

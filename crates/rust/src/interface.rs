@@ -138,6 +138,10 @@ enum PayloadFor {
 }
 
 impl<'i> InterfaceGenerator<'i> {
+    fn world(&self) -> WorldId {
+        self.r#gen.world.unwrap()
+    }
+
     pub(super) fn generate_exports<'a>(
         &mut self,
         interface: Option<(InterfaceId, &WorldKey)>,
@@ -948,6 +952,7 @@ pub mod vtable{ordinal} {{
         f.handover = handover;
         abi::lower_to_memory(
             f.r#gen.resolve,
+            f.r#gen.world(),
             &mut f,
             address.into(),
             value.into(),
@@ -965,7 +970,14 @@ pub mod vtable{ordinal} {{
         module: &str,
     ) -> String {
         let mut f = FunctionBindgen::new(self, Vec::new(), module, true, None);
-        abi::deallocate_lists_in_types(f.r#gen.resolve, types, operands, indirect, &mut f);
+        abi::deallocate_lists_in_types(
+            f.r#gen.resolve,
+            f.r#gen.world(),
+            types,
+            operands,
+            indirect,
+            &mut f,
+        );
         format!("unsafe {{ {} }}", String::from(f.src))
     }
 
@@ -977,14 +989,28 @@ pub mod vtable{ordinal} {{
         module: &str,
     ) -> String {
         let mut f = FunctionBindgen::new(self, Vec::new(), module, true, None);
-        abi::deallocate_lists_and_own_in_types(f.r#gen.resolve, types, operands, indirect, &mut f);
+        abi::deallocate_lists_and_own_in_types(
+            f.r#gen.resolve,
+            f.r#gen.world(),
+            types,
+            operands,
+            indirect,
+            &mut f,
+        );
         format!("unsafe {{ {} }}", String::from(f.src))
     }
 
     fn lift_from_memory(&mut self, address: &str, ty: &Type, module: &str) -> String {
         let symmetric = self.r#gen.opts.symmetric;
         let mut f = FunctionBindgen::new(self, Vec::new(), module, true, None);
-        let result = abi::lift_from_memory(f.r#gen.resolve, &mut f, address.into(), ty, symmetric);
+        let result = abi::lift_from_memory(
+            f.r#gen.resolve,
+            f.r#gen.world(),
+            &mut f,
+            address.into(),
+            ty,
+            symmetric,
+        );
         format!("unsafe {{ {}\n{result} }}", String::from(f.src))
     }
 
@@ -999,6 +1025,7 @@ pub mod vtable{ordinal} {{
         let mut f = FunctionBindgen::new(self, params, module, false, should_return_self);
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.world(),
             if async_ {
                 AbiVariant::GuestImportAsync
             } else {
@@ -1055,6 +1082,7 @@ pub mod vtable{ordinal} {{
             .collect::<Vec<_>>();
         let async_support = self.r#gen.async_support_path();
         let sig = self.resolve.wasm_signature_symmetric(
+            self.world(),
             AbiVariant::GuestImportAsync,
             func,
             self.r#gen.opts.symmetric,
@@ -1239,6 +1267,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
                 let name = format!("_lower{i}");
                 results.extend(abi::lower_flat(
                     f.r#gen.resolve,
+                    f.r#gen.world(),
                     &mut f,
                     name.clone(),
                     ty,
@@ -1341,6 +1370,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
         };
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.world(),
             variant,
             if f.r#gen.r#gen.opts.symmetric {
                 LiftLower::Symmetric
@@ -1417,7 +1447,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
             self.src.push_str("{ unsafe {\n");
 
             let mut f = FunctionBindgen::new(self, params, self.wasm_import_module, false, None);
-            abi::post_return(f.r#gen.resolve, func, &mut f);
+            abi::post_return(f.r#gen.resolve, f.r#gen.world(), func, &mut f);
             let FunctionBindgen {
                 needs_cleanup_list,
                 src,
@@ -1501,7 +1531,7 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
             && !symbol_extensions(func).is_empty()
             && self
                 .resolve
-                .wasm_signature_symmetric(AbiVariant::GuestExport, func, true)
+                .wasm_signature_symmetric(self.world(), AbiVariant::GuestExport, func, true)
                 .results
                 .is_empty();
         if returns_event {
@@ -1574,9 +1604,12 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
         } else {
             AbiVariant::GuestExport
         };
-        let sig = self
-            .resolve
-            .wasm_signature_symmetric(variant, func, self.r#gen.opts.symmetric);
+        let sig = self.resolve.wasm_signature_symmetric(
+            self.world(),
+            variant,
+            func,
+            self.r#gen.opts.symmetric,
+        );
         let mut params = Vec::new();
         for (i, param) in sig.params.iter().enumerate() {
             let name = format!("arg{i}");
@@ -1599,7 +1632,9 @@ unsafe fn call_import(&mut self, _params: Self::ParamsLower, _results: *mut u8) 
     fn print_post_return_sig(&mut self, func: &Function) -> Vec<String> {
         self.src.push_str("(");
         let mut params = Vec::new();
-        let sig = self.resolve.wasm_signature(AbiVariant::GuestExport, func);
+        let sig = self
+            .resolve
+            .wasm_signature(self.world(), AbiVariant::GuestExport, func);
         for (i, result) in sig.results.iter().enumerate() {
             let name = format!("arg{i}");
             uwrite!(self.src, "{name}: {},", wasm_type(*result));

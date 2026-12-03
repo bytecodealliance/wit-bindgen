@@ -494,7 +494,7 @@ impl Cpp {
         } else {
             SizeAlign::default()
         };
-        sizes.fill(resolve)?;
+        sizes.fill(resolve, self.world_id.unwrap())?;
 
         Ok(CppInterfaceGenerator {
             _src: Source::default(),
@@ -1225,6 +1225,10 @@ struct CppInterfaceGenerator<'a> {
 }
 
 impl CppInterfaceGenerator<'_> {
+    fn world(&self) -> WorldId {
+        self.r#gen.world_id.unwrap()
+    }
+
     fn is_async(&mut self, func: &Function) -> bool {
         self.r#gen
             .is_async(self.resolve, self._name, func, self.in_guest_import)
@@ -1399,8 +1403,12 @@ impl CppInterfaceGenerator<'_> {
 
     // local patching of borrows function needs more complex solution
     fn patched_wasm_signature(&self, variant: AbiVariant, func: &Function) -> WasmSignature {
-        self.resolve
-            .wasm_signature_symmetric(variant, func, self.r#gen.opts.symmetric)
+        self.resolve.wasm_signature_symmetric(
+            self.world(),
+            variant,
+            func,
+            self.r#gen.opts.symmetric,
+        )
     }
 
     // print the signature of the guest export (lowered (wasm) function calling into highlevel)
@@ -2070,7 +2078,15 @@ impl CppInterfaceGenerator<'_> {
                             | AbiVariant::GuestExportAsync
                             | AbiVariant::GuestExportAsyncStackful
                     );
-                    abi::call(f.r#gen.resolve, variant, lift_lower, func, &mut f, is_async);
+                    abi::call(
+                        f.r#gen.resolve,
+                        f.r#gen.world(),
+                        variant,
+                        lift_lower,
+                        func,
+                        &mut f,
+                        is_async,
+                    );
                     let ret_area_decl = f.emit_ret_area_if_needed();
                     let mut code = format!("{}{}", ret_area_decl, String::from(f.src));
                     if self.r#gen.opts.std_future_api()
@@ -2119,7 +2135,7 @@ impl CppInterfaceGenerator<'_> {
                     }}"#
                 );
             } else if matches!(variant, AbiVariant::GuestExportAsync) {
-                let sig = self.resolve.wasm_signature(variant, func);
+                let sig = self.resolve.wasm_signature(self.world(), variant, func);
                 let module_name = self.wasm_import_module.clone();
                 let func_name = &func.name;
                 let module_prefix = module_name.as_ref().map_or(String::default(), |name| {
@@ -2209,7 +2225,7 @@ impl CppInterfaceGenerator<'_> {
 
                 let mut f = FunctionBindgen::new(self, params.clone());
                 f.params = params;
-                abi::post_return(f.r#gen.resolve, func, &mut f);
+                abi::post_return(f.r#gen.resolve, f.r#gen.world(), func, &mut f);
                 let ret_area_decl = f.emit_ret_area_if_needed();
                 let code = format!("{}{}", ret_area_decl, String::from(f.src));
                 self.r#gen.c_src.src.push_str(&code);
@@ -2410,6 +2426,7 @@ impl CppInterfaceGenerator<'_> {
             f_lower.variant = AbiVariant::GuestExport;
             abi::lower_to_memory(
                 f_lower.r#gen.resolve,
+                f_lower.r#gen.world(),
                 &mut f_lower,
                 "dst".to_string(),
                 "value".to_string(),
@@ -2423,6 +2440,7 @@ impl CppInterfaceGenerator<'_> {
             f_dealloc.variant = AbiVariant::GuestExport;
             abi::deallocate_lists_in_types(
                 f_dealloc.r#gen.resolve,
+                f_dealloc.r#gen.world(),
                 std::slice::from_ref(ty),
                 &["dst".to_string()],
                 true,
@@ -2434,6 +2452,7 @@ impl CppInterfaceGenerator<'_> {
             f_lift.variant = AbiVariant::GuestExportAsync;
             let lift_res = abi::lift_from_memory(
                 f_lift.r#gen.resolve,
+                f_lift.r#gen.world(),
                 &mut f_lift,
                 "src".to_string(),
                 ty,
@@ -2559,6 +2578,7 @@ impl CppInterfaceGenerator<'_> {
             f_lower.variant = AbiVariant::GuestExport;
             abi::lower_to_memory(
                 f_lower.r#gen.resolve,
+                f_lower.r#gen.world(),
                 &mut f_lower,
                 "dst".to_string(),
                 "value".to_string(),
@@ -2571,6 +2591,7 @@ impl CppInterfaceGenerator<'_> {
             let mut f_lift = FunctionBindgen::new(self, Vec::new());
             let lift_res = abi::lift_from_memory(
                 f_lift.r#gen.resolve,
+                f_lift.r#gen.world(),
                 &mut f_lift,
                 "src".to_string(),
                 ty,
@@ -3700,6 +3721,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
         let lift = if let Some(ty) = payload {
             let res = wit_bindgen_core::abi::lift_from_memory(
                 bindgen.r#gen.resolve,
+                bindgen.r#gen.world(),
                 &mut bindgen,
                 "ptr".into(),
                 ty,
@@ -3715,6 +3737,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
         let lower = if let Some(ty) = payload {
             wit_bindgen_core::abi::lower_to_memory(
                 bindgen.r#gen.resolve,
+                bindgen.r#gen.world(),
                 &mut bindgen,
                 "ptr".into(),
                 "value".into(),
@@ -3769,6 +3792,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
         let lift = if let Some(ty) = payload {
             let res = wit_bindgen_core::abi::lift_from_memory(
                 bindgen.r#gen.resolve,
+                bindgen.r#gen.world(),
                 &mut bindgen,
                 "ptr".into(),
                 ty,
@@ -3784,6 +3808,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
         let lower = if let Some(ty) = payload {
             wit_bindgen_core::abi::lower_to_memory(
                 bindgen.r#gen.resolve,
+                bindgen.r#gen.world(),
                 &mut bindgen,
                 "ptr".into(),
                 "value".into(),
@@ -4928,7 +4953,10 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 // dbg!(func);
                 let (namespace, func_name_h) = self.r#gen.func_namespace_name(func, true, true);
                 if *async_ {
-                    let sig = self.r#gen.resolve.wasm_signature(self.variant, func);
+                    let sig =
+                        self.r#gen
+                            .resolve
+                            .wasm_signature(self.r#gen.world(), self.variant, func);
                     let task_ret = self.tmp();
                     uwrite!(self.src, "auto task{task_ret} = ");
                     if matches!(

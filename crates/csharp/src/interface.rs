@@ -16,7 +16,8 @@ use wit_parser::Param;
 use wit_parser::abi::AbiVariant;
 use wit_parser::{
     Docs, Enum, Flags, FlagsRepr, Function, FunctionKind, Handle, Int, InterfaceId, LiveTypes,
-    Record, Resolve, Result_, Tuple, Type, TypeDefKind, TypeId, TypeOwner, Variant, WorldKey,
+    Record, Resolve, Result_, Tuple, Type, TypeDefKind, TypeId, TypeOwner, Variant, WorldId,
+    WorldKey,
 };
 
 const MAX_FLAT_PARAMS: usize = 16;
@@ -70,6 +71,10 @@ pub(crate) struct InterfaceGenerator<'a> {
 }
 
 impl InterfaceGenerator<'_> {
+    pub(crate) fn world(&self) -> WorldId {
+        self.csharp_gen.world_id.unwrap()
+    }
+
     /// Name of the class holding this interface's `[DllImport]` declarations, relative to the
     /// interface's namespace: `FooImportsInterop` for `IFooImports`.
     pub(crate) fn interop_class_name(&self) -> String {
@@ -545,7 +550,9 @@ impl InterfaceGenerator<'_> {
 
         let interop_camel_name = func.item_name().to_upper_camel_case();
 
-        let sig = self.resolve.wasm_signature(AbiVariant::GuestImport, func);
+        let sig = self
+            .resolve
+            .wasm_signature(self.world(), AbiVariant::GuestImport, func);
 
         let is_async = matches!(
             func.kind,
@@ -750,10 +757,11 @@ impl InterfaceGenerator<'_> {
 
         if async_ {
             // TODO: Use lower_to_memory as per Go ?
-            let sig = bindgen
-                .interface_gen
-                .resolve
-                .wasm_signature(AbiVariant::GuestImportAsync, func);
+            let sig = bindgen.interface_gen.resolve.wasm_signature(
+                bindgen.interface_gen.world(),
+                AbiVariant::GuestImportAsync,
+                func,
+            );
 
             let async_status_var = bindgen.locals.tmp("result");
             let requires_async_return_buffer_param = func.result.is_some();
@@ -778,6 +786,7 @@ impl InterfaceGenerator<'_> {
                     .flat_map(|(name, param)| {
                         abi::lower_flat(
                             bindgen.interface_gen.resolve,
+                            bindgen.interface_gen.world(),
                             &mut bindgen,
                             name.clone(),
                             &param.ty,
@@ -850,6 +859,7 @@ var {async_status_var} = {raw_name}({wasm_params});
         } else {
             abi::call(
                 bindgen.interface_gen.resolve,
+                bindgen.interface_gen.world(),
                 AbiVariant::GuestImport,
                 LiftLower::LowerArgsLiftResults,
                 func,
@@ -904,7 +914,9 @@ var {async_status_var} = {raw_name}({wasm_params});
 
         let modifiers = modifiers(func, &camel_name, Direction::Export);
 
-        let sig = self.resolve.wasm_signature(AbiVariant::GuestExport, func);
+        let sig = self
+            .resolve
+            .wasm_signature(self.world(), AbiVariant::GuestExport, func);
 
         let (result_type, results) = self.func_payload_and_return_type(func);
 
@@ -929,6 +941,7 @@ var {async_status_var} = {raw_name}({wasm_params});
 
         abi::call(
             bindgen.interface_gen.resolve,
+            bindgen.interface_gen.world(),
             AbiVariant::GuestExport,
             LiftLower::LiftArgsLowerResults,
             func,
@@ -1055,7 +1068,12 @@ var {async_status_var} = {raw_name}({wasm_params});
             bindgen.futures_and_streams =
                 func.find_futures_and_streams(bindgen.interface_gen.resolve);
 
-            abi::post_return(bindgen.interface_gen.resolve, func, &mut bindgen);
+            abi::post_return(
+                bindgen.interface_gen.resolve,
+                bindgen.interface_gen.world(),
+                func,
+                &mut bindgen,
+            );
 
             let src = bindgen.src;
 
@@ -1099,7 +1117,7 @@ var {async_status_var} = {raw_name}({wasm_params});
                     .map(|ty| {
                         let mut storage = vec![abi::WasmType::I32; MAX_FLAT_PARAMS];
                         let mut flat = abi::FlatTypes::new(&mut storage);
-                        if resolve.push_flat(&ty, &mut flat) {
+                        if resolve.push_flat(self.world(), &ty, &mut flat) {
                             flat.to_vec()
                         } else {
                             vec![abi::WasmType::I32]
@@ -1726,8 +1744,14 @@ var {async_status_var} = {raw_name}({wasm_params});
             None,
         );
         f.futures_and_streams = futures_and_streams;
-        let result =
-            abi::lift_from_memory(f.interface_gen.resolve, &mut f, address.into(), ty, false);
+        let result = abi::lift_from_memory(
+            f.interface_gen.resolve,
+            f.interface_gen.world(),
+            &mut f,
+            address.into(),
+            ty,
+            false,
+        );
 
         (f.src, result)
     }
@@ -1746,6 +1770,7 @@ var {async_status_var} = {raw_name}({wasm_params});
         );
         abi::lower_to_memory(
             f.interface_gen.resolve,
+            f.interface_gen.world(),
             &mut f,
             address.into(),
             value.into(),

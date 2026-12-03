@@ -862,7 +862,7 @@ impl<'a> InterfaceGenerator<'a> {
             unreachable!()
         };
         let (task_return_module, task_return_name, _) =
-            func.task_return_import(self.resolve, interface, Mangling::Legacy);
+            func.task_return_import(self.resolve, self.world(), interface, Mangling::Legacy);
         let callback_export_name = self.resolve.wasm_export_name(
             plan.mangling_and_abi(),
             WasmExport::Func {
@@ -1061,6 +1061,7 @@ impl<'a> InterfaceGenerator<'a> {
             for (name, ty) in mbt_sig.params.iter() {
                 lower_params.extend(abi::lower_flat(
                     f.interface_gen.resolve,
+                    f.interface_gen.world(),
                     &mut f,
                     name.clone(),
                     ty,
@@ -2337,6 +2338,7 @@ fn wasm{symbol_name}Reject(
             .with_sync_endpoint_drop();
         abi::deallocate_lists_and_own_in_types(
             f.interface_gen.resolve,
+            f.interface_gen.world(),
             types,
             operands,
             indirect,
@@ -2359,6 +2361,7 @@ fn wasm{symbol_name}Reject(
             .with_endpoint_commit();
         abi::deallocate_lists_and_own_in_types(
             f.interface_gen.resolve,
+            f.interface_gen.world(),
             types,
             operands,
             indirect,
@@ -2378,8 +2381,14 @@ fn wasm{symbol_name}Reject(
             .with_type_context(package)
             .with_async_state(mem::take(async_state));
 
-        let result =
-            abi::lift_from_memory(f.interface_gen.resolve, &mut f, address.into(), ty, false);
+        let result = abi::lift_from_memory(
+            f.interface_gen.resolve,
+            f.interface_gen.world(),
+            &mut f,
+            address.into(),
+            ty,
+            false,
+        );
         *async_state = f.async_state;
         (f.src, result)
     }
@@ -2398,6 +2407,7 @@ fn wasm{symbol_name}Reject(
             .without_block_cleanup();
         abi::lower_to_memory(
             f.interface_gen.resolve,
+            f.interface_gen.world(),
             &mut f,
             address.into(),
             value.into(),
@@ -2519,6 +2529,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
 
         abi::deallocate_lists_and_own_in_types(
             self.interface_gen.resolve,
+            self.interface_gen.world(),
             &argument_types,
             &argument_operands,
             sig.indirect_params,

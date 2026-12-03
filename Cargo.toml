@@ -24,12 +24,12 @@ pkg-fmt = "zip"
 workspace = true
 
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/importlib"]
 
 [workspace.package]
 edition = "2024"
-version = "0.63.0"
+version = "0.64.0"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 repository = "https://github.com/bytecodealliance/wit-bindgen"
 rust-version = "1.88.0"
@@ -56,17 +56,17 @@ wit-parser = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric
 wit-component = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
 wasm-compose = { git = "https://github.com/cpetig/wasm-tools", branch = "symmetric" }
 
-wit-bindgen-core = { path = 'crates/core', version = '0.63.0' }
-wit-bindgen-c = { path = 'crates/c', version = '0.63.0' }
-wit-bindgen-cpp = { path = 'crates/cpp', version = '0.63.0' }
-wit-bindgen-rust = { path = "crates/rust", version = "0.63.0" }
-wit-bindgen-csharp = { path = 'crates/csharp', version = '0.63.0' }
-wit-bindgen-markdown = { path = 'crates/markdown', version = '0.63.0' }
-wit-bindgen-moonbit = { path = 'crates/moonbit', version = '0.63.0' }
-wit-bindgen-go = { path = 'crates/go', version = '0.63.0' }
-wit-bindgen-d = { path = 'crates/d', version = '0.63.0' }
-wit-bindgen-test = { path = 'crates/test', version = '0.63.0' }
-wit-bindgen-importlib = { path = 'crates/importlib', version = '0.63.0' }
+wit-bindgen-core = { path = 'crates/core', version = '0.64.0' }
+wit-bindgen-c = { path = 'crates/c', version = '0.64.0' }
+wit-bindgen-cpp = { path = 'crates/cpp', version = '0.64.0' }
+wit-bindgen-rust = { path = "crates/rust", version = "0.64.0" }
+wit-bindgen-csharp = { path = 'crates/csharp', version = '0.64.0' }
+wit-bindgen-markdown = { path = 'crates/markdown', version = '0.64.0' }
+wit-bindgen-moonbit = { path = 'crates/moonbit', version = '0.64.0' }
+wit-bindgen-go = { path = 'crates/go', version = '0.64.0' }
+wit-bindgen-d = { path = 'crates/d', version = '0.64.0' }
+wit-bindgen-test = { path = 'crates/test', version = '0.64.0' }
+wit-bindgen-importlib = { path = 'crates/importlib', version = '0.64.0' }
 
 [workspace.lints.clippy]
 # The default set of lints in Clippy is viewed as "too noisy" right now so

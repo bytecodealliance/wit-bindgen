@@ -5,7 +5,8 @@ use wit_parser::Param;
 pub use wit_parser::abi::{AbiVariant, FlatTypes, WasmSignature, WasmType};
 use wit_parser::{
     Alignment, ArchitectureSize, ElementInfo, Enum, Flags, FlagsRepr, Function, Handle, Int,
-    Record, Resolve, Result_, SizeAlign, Tuple, Type, TypeDefKind, TypeId, Variant, align_to_arch,
+    Record, Resolve, Result_, SizeAlign, Tuple, Type, TypeDefKind, TypeId, Variant, WorldId,
+    align_to_arch,
 };
 
 // Helper macro for defining instructions without having to have tons of
@@ -826,6 +827,7 @@ pub trait Bindgen {
 /// back to a language-specific value.
 pub fn call(
     resolve: &Resolve,
+    world: WorldId,
     variant: AbiVariant,
     lift_lower: LiftLower,
     func: &Function,
@@ -833,23 +835,24 @@ pub fn call(
     async_: bool,
 ) {
     if matches!(lift_lower, LiftLower::Symmetric) {
-        let sig = resolve.wasm_signature_symmetric(variant, func, true);
-        Generator::new(resolve, bindgen, true)
+        let sig = resolve.wasm_signature_symmetric(world, variant, func, true);
+        Generator::new(resolve, world, bindgen, true)
             .call_with_signature(func, sig, variant, lift_lower, async_);
     } else {
-        Generator::new(resolve, bindgen, false).call(func, variant, lift_lower, async_);
+        Generator::new(resolve, world, bindgen, false).call(func, variant, lift_lower, async_);
     }
 }
 
 pub fn lower_to_memory<B: Bindgen>(
     resolve: &Resolve,
+    world: WorldId,
     bindgen: &mut B,
     address: B::Operand,
     value: B::Operand,
     ty: &Type,
     symmetric: bool,
 ) {
-    let mut generator = Generator::new(resolve, bindgen, symmetric);
+    let mut generator = Generator::new(resolve, world, bindgen, symmetric);
     // TODO: make this configurable? Right now this function is only called for
     // future/stream callbacks so it's appropriate to skip realloc here as it's
     // all "lower for wasm import", but this might get reused for something else
@@ -861,12 +864,13 @@ pub fn lower_to_memory<B: Bindgen>(
 
 pub fn lower_flat<B: Bindgen>(
     resolve: &Resolve,
+    world: WorldId,
     bindgen: &mut B,
     value: B::Operand,
     ty: &Type,
     symmetric: bool,
 ) -> Vec<B::Operand> {
-    let mut generator = Generator::new(resolve, bindgen, symmetric);
+    let mut generator = Generator::new(resolve, world, bindgen, symmetric);
     generator.stack.push(value);
     generator.realloc = Some(Realloc::Export("cabi_realloc"));
     generator.lower(ty);
@@ -875,12 +879,13 @@ pub fn lower_flat<B: Bindgen>(
 
 pub fn lift_from_memory<B: Bindgen>(
     resolve: &Resolve,
+    world: WorldId,
     bindgen: &mut B,
     address: B::Operand,
     ty: &Type,
     symmetric: bool,
 ) -> B::Operand {
-    let mut generator = Generator::new(resolve, bindgen, symmetric);
+    let mut generator = Generator::new(resolve, world, bindgen, symmetric);
     generator.read_from_memory(ty, address, Default::default());
     generator.stack.pop().unwrap()
 }
@@ -891,8 +896,8 @@ pub fn lift_from_memory<B: Bindgen>(
 /// This is only intended to be used in guest generators for exported
 /// functions and will primarily generate `GuestDeallocate*` instructions,
 /// plus others used as input to those instructions.
-pub fn post_return(resolve: &Resolve, func: &Function, bindgen: &mut impl Bindgen) {
-    Generator::new(resolve, bindgen, false).post_return(func);
+pub fn post_return(resolve: &Resolve, world: WorldId, func: &Function, bindgen: &mut impl Bindgen) {
+    Generator::new(resolve, world, bindgen, false).post_return(func);
 }
 
 /// Returns whether the `Function` specified needs a post-return function to
@@ -963,12 +968,13 @@ fn needs_deallocate(resolve: &Resolve, ty: &Type, what: Deallocate) -> bool {
 /// that's a pointer to a sequence of `types` stored in linear memory.
 pub fn deallocate_lists_in_types<B: Bindgen>(
     resolve: &Resolve,
+    world: WorldId,
     types: &[Type],
     operands: &[B::Operand],
     indirect: bool,
     bindgen: &mut B,
 ) {
-    Generator::new(resolve, bindgen, false).deallocate_in_types(
+    Generator::new(resolve, world, bindgen, false).deallocate_in_types(
         types,
         operands,
         indirect,
@@ -980,12 +986,13 @@ pub fn deallocate_lists_in_types<B: Bindgen>(
 /// that's a pointer to a sequence of `types` stored in linear memory.
 pub fn deallocate_lists_and_own_in_types<B: Bindgen>(
     resolve: &Resolve,
+    world: WorldId,
     types: &[Type],
     operands: &[B::Operand],
     indirect: bool,
     bindgen: &mut B,
 ) {
-    Generator::new(resolve, bindgen, false).deallocate_in_types(
+    Generator::new(resolve, world, bindgen, false).deallocate_in_types(
         types,
         operands,
         indirect,
@@ -1021,6 +1028,7 @@ impl Deallocate {
 struct Generator<'a, B: Bindgen> {
     bindgen: &'a mut B,
     resolve: &'a Resolve,
+    world: WorldId,
     operands: Vec<B::Operand>,
     results: Vec<B::Operand>,
     stack: Vec<B::Operand>,
@@ -1033,9 +1041,15 @@ const MAX_FLAT_PARAMS: usize = 16;
 const MAX_FLAT_ASYNC_PARAMS: usize = 4;
 
 impl<'a, B: Bindgen> Generator<'a, B> {
-    fn new(resolve: &'a Resolve, bindgen: &'a mut B, symmetric: bool) -> Generator<'a, B> {
+    fn new(
+        resolve: &'a Resolve,
+        world: WorldId,
+        bindgen: &'a mut B,
+        symmetric: bool,
+    ) -> Generator<'a, B> {
         Generator {
             resolve,
+            world,
             bindgen,
             operands: Vec::new(),
             results: Vec::new(),
@@ -1047,7 +1061,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
     }
 
     fn call(&mut self, func: &Function, variant: AbiVariant, lift_lower: LiftLower, async_: bool) {
-        let sig = self.resolve.wasm_signature(variant, func);
+        let sig = self.resolve.wasm_signature(self.world, variant, func);
         self.call_with_signature(func, sig, variant, lift_lower, async_);
     }
 
@@ -1326,8 +1340,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                         ..
                     } in func.params.iter()
                     {
-                        let Some(types) = flat_types(self.resolve, ty, Some(max_flat_params))
-                        else {
+                        let Some(types) = self.flat_types(ty, Some(max_flat_params)) else {
                             panic!(
                                 "failed to flatten types during direct parameter lifting ('{param_name}' in func '{}')",
                                 func.name
@@ -1367,7 +1380,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                         // All async cases pass along the function results and flatten where necesary
                         (_, _is_async @ true, func_result, false) => {
                             let results = match &func_result {
-                                Some(ty) => flat_types(self.resolve, ty, Some(max_flat_params)),
+                                Some(ty) => self.flat_types(ty, Some(max_flat_params)),
                                 None => Some(Vec::new()),
                             };
                             (results.is_none(), Some(results))
@@ -1583,7 +1596,9 @@ impl<'a, B: Bindgen> Generator<'a, B> {
     }
 
     fn post_return(&mut self, func: &Function) {
-        let sig = self.resolve.wasm_signature(AbiVariant::GuestExport, func);
+        let sig = self
+            .resolve
+            .wasm_signature(self.world, AbiVariant::GuestExport, func);
 
         // Currently post-return is only used for lists and lists are always
         // returned indirectly through memory due to their flat representation
@@ -1622,7 +1637,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
             let mut operands = operands;
             let mut operands_for_ty;
             for ty in types {
-                let types = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
+                let types = self.flat_types(ty, None).unwrap();
                 (operands_for_ty, operands) = operands.split_at(types.len());
                 self.stack.extend_from_slice(operands_for_ty);
                 self.deallocate(ty, what);
@@ -1853,7 +1868,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         cases: impl IntoIterator<Item = Option<&'b Type>>,
     ) -> Vec<WasmType> {
         use Instruction::*;
-        let results = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
+        let results = self.flat_types(ty, None).unwrap();
         let mut casts = Vec::new();
         for (i, ty) in cases.into_iter().enumerate() {
             self.push_block();
@@ -1870,7 +1885,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 // Determine the types of all the wasm values we just
                 // pushed, and record how many. If we pushed too few
                 // then we'll need to push some zeros after this.
-                let temp = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
+                let temp = self.flat_types(ty, None).unwrap();
                 pushed += temp.len();
 
                 // For all the types pushed we may need to insert some
@@ -2028,13 +2043,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 }
                 TypeDefKind::Unknown => unreachable!(),
                 TypeDefKind::FixedLengthList(ty, size) => {
-                    let temp = flat_types_symmetric(
-                        self.resolve,
-                        ty,
-                        Some(MAX_FLAT_PARAMS),
-                        self.symmetric,
-                    )
-                    .unwrap();
+                    let temp = self.flat_types(ty, None).unwrap();
                     let flat_per_elem = temp.to_vec().len();
                     let flatsize = flat_per_elem * (*size as usize);
                     let mut lowered_args = self
@@ -2071,13 +2080,13 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         types: impl Iterator<Item = &'b Type>,
         mut iter: impl FnMut(&mut Self, &Type),
     ) {
-        let temp = flat_types_symmetric(self.resolve, container, None, self.symmetric).unwrap();
+        let temp = self.flat_types(container, None).unwrap();
         let mut args = self
             .stack
             .drain(self.stack.len() - temp.len()..)
             .collect::<Vec<_>>();
         for ty in types {
-            let temp = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
+            let temp = self.flat_types(ty, None).unwrap();
             self.stack.extend(args.drain(..temp.len()));
             iter(self, ty);
         }
@@ -2090,7 +2099,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         cases: impl IntoIterator<Item = Option<&'b Type>>,
         mut iter: impl FnMut(&mut Self, &Type),
     ) {
-        let params = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
+        let params = self.flat_types(ty, None).unwrap();
         let mut casts = Vec::new();
         let block_inputs = self
             .stack
@@ -2101,7 +2110,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
             if let Some(ty) = ty {
                 // Push only the values we need for this variant onto
                 // the stack.
-                let temp = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
+                let temp = self.flat_types(ty, None).unwrap();
                 self.stack
                     .extend(block_inputs[..temp.len()].iter().cloned());
 
@@ -2831,6 +2840,10 @@ impl<'a, B: Bindgen> Generator<'a, B> {
             self.deallocate_indirect(ty, addr.clone(), offset + (field_offset), what);
         }
     }
+
+    fn flat_types(&self, ty: &Type, max_params: Option<usize>) -> Option<Vec<WasmType>> {
+        flat_types_symmetric(self.resolve, self.world, ty, max_params, self.symmetric)
+    }
 }
 
 /// Returns the [`Bitcast`] required to move a value of flat type
@@ -2901,15 +2914,17 @@ pub fn cast(from: WasmType, to: WasmType) -> Bitcast {
 /// to 4.
 pub fn flat_types(
     resolve: &Resolve,
+    world: WorldId,
     ty: &Type,
     max_params: Option<usize>,
 ) -> Option<Vec<WasmType>> {
-    flat_types_symmetric(resolve, ty, max_params, false)
+    flat_types_symmetric(resolve, world, ty, max_params, false)
 }
 
 /// Like [`flat_types`]; in the symmetric ABI handles, futures and streams are pointers.
 pub fn flat_types_symmetric(
     resolve: &Resolve,
+    world: WorldId,
     ty: &Type,
     max_params: Option<usize>,
     symmetric: bool,
@@ -2918,6 +2933,6 @@ pub fn flat_types_symmetric(
     let mut storage = iter::repeat_n(WasmType::I32, max_params).collect::<Vec<_>>();
     let mut flat = FlatTypes::new(storage.as_mut_slice());
     resolve
-        .push_flat_symmetric(ty, &mut flat, symmetric)
+        .push_flat_symmetric(world, ty, &mut flat, symmetric)
         .then_some(flat.to_vec())
 }

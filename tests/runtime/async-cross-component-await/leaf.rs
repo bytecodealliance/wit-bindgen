@@ -6,9 +6,8 @@ struct Component;
 
 export!(Component);
 
-// A portable yield: returns pending once after asking to be polled again, so
-// the call only completes after the event loop ran. (`wit_bindgen::yield_async`
-// is not available with the symmetric runtime.)
+// Returns pending once after asking to be polled again, so the call only
+// completes after the event loop ran.
 async fn yield_once() {
     let mut yielded = false;
     std::future::poll_fn(|cx| {

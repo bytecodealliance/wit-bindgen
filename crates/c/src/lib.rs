@@ -205,7 +205,7 @@ impl WorldGenerator for C {
         if self.opts.symmetric {
             self.sizes = SizeAlign::new_symmetric();
         }
-        self.sizes.fill(resolve)?;
+        self.sizes.fill(resolve, world)?;
         self.world_id = Some(world);
 
         let mut interfaces = HashMap::new();
@@ -2221,10 +2221,12 @@ impl InterfaceGenerator<'_> {
     }
 
     fn wasm_signature(&self, variant: AbiVariant, func: &Function) -> WasmSignature {
+        let world = self.r#gen.world_id.unwrap();
         if self.r#gen.opts.symmetric {
-            self.resolve.wasm_signature_symmetric(variant, func, true)
+            self.resolve
+                .wasm_signature_symmetric(world, variant, func, true)
         } else {
-            self.resolve.wasm_signature(variant, func)
+            self.resolve.wasm_signature(world, variant, func)
         }
     }
 
@@ -2390,6 +2392,7 @@ impl InterfaceGenerator<'_> {
         f.src.push_str(&optional_adapters);
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.r#gen.world_id.unwrap(),
             AbiVariant::GuestImport,
             if symmetric {
                 LiftLower::Symmetric
@@ -2439,6 +2442,7 @@ impl InterfaceGenerator<'_> {
                 let param = &c_sig.params[i].1;
                 params.extend(abi::lower_flat(
                     f.r#gen.resolve,
+                    f.r#gen.r#gen.world_id.unwrap(),
                     &mut f,
                     param.clone(),
                     ty,
@@ -2560,6 +2564,7 @@ impl InterfaceGenerator<'_> {
         // Perform all lifting/lowering and append it to our src.
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.r#gen.world_id.unwrap(),
             variant,
             if symmetric {
                 LiftLower::Symmetric
@@ -2693,7 +2698,12 @@ void {fn_name}_return({return_ty}) {{
 
             let mut f = FunctionBindgen::new(self, c_sig, &import_name);
             f.params = params;
-            abi::post_return(f.r#gen.resolve, func, &mut f);
+            abi::post_return(
+                f.r#gen.resolve,
+                f.r#gen.r#gen.world_id.unwrap(),
+                func,
+                &mut f,
+            );
             let FunctionBindgen { src, .. } = f;
             self.src.c_fns(&src);
             self.src.c_fns("}\n");
