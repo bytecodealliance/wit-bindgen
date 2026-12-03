@@ -1622,7 +1622,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
             let mut operands = operands;
             let mut operands_for_ty;
             for ty in types {
-                let types = flat_types(self.resolve, ty, None).unwrap();
+                let types = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
                 (operands_for_ty, operands) = operands.split_at(types.len());
                 self.stack.extend_from_slice(operands_for_ty);
                 self.deallocate(ty, what);
@@ -1853,7 +1853,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         cases: impl IntoIterator<Item = Option<&'b Type>>,
     ) -> Vec<WasmType> {
         use Instruction::*;
-        let results = flat_types(self.resolve, ty, None).unwrap();
+        let results = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
         let mut casts = Vec::new();
         for (i, ty) in cases.into_iter().enumerate() {
             self.push_block();
@@ -1870,7 +1870,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 // Determine the types of all the wasm values we just
                 // pushed, and record how many. If we pushed too few
                 // then we'll need to push some zeros after this.
-                let temp = flat_types(self.resolve, ty, None).unwrap();
+                let temp = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
                 pushed += temp.len();
 
                 // For all the types pushed we may need to insert some
@@ -2028,7 +2028,13 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 }
                 TypeDefKind::Unknown => unreachable!(),
                 TypeDefKind::FixedLengthList(ty, size) => {
-                    let temp = flat_types(self.resolve, ty, Some(MAX_FLAT_PARAMS)).unwrap();
+                    let temp = flat_types_symmetric(
+                        self.resolve,
+                        ty,
+                        Some(MAX_FLAT_PARAMS),
+                        self.symmetric,
+                    )
+                    .unwrap();
                     let flat_per_elem = temp.to_vec().len();
                     let flatsize = flat_per_elem * (*size as usize);
                     let mut lowered_args = self
@@ -2065,13 +2071,13 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         types: impl Iterator<Item = &'b Type>,
         mut iter: impl FnMut(&mut Self, &Type),
     ) {
-        let temp = flat_types(self.resolve, container, None).unwrap();
+        let temp = flat_types_symmetric(self.resolve, container, None, self.symmetric).unwrap();
         let mut args = self
             .stack
             .drain(self.stack.len() - temp.len()..)
             .collect::<Vec<_>>();
         for ty in types {
-            let temp = flat_types(self.resolve, ty, None).unwrap();
+            let temp = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
             self.stack.extend(args.drain(..temp.len()));
             iter(self, ty);
         }
@@ -2084,7 +2090,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         cases: impl IntoIterator<Item = Option<&'b Type>>,
         mut iter: impl FnMut(&mut Self, &Type),
     ) {
-        let params = flat_types(self.resolve, ty, None).unwrap();
+        let params = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
         let mut casts = Vec::new();
         let block_inputs = self
             .stack
@@ -2095,7 +2101,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
             if let Some(ty) = ty {
                 // Push only the values we need for this variant onto
                 // the stack.
-                let temp = flat_types(self.resolve, ty, None).unwrap();
+                let temp = flat_types_symmetric(self.resolve, ty, None, self.symmetric).unwrap();
                 self.stack
                     .extend(block_inputs[..temp.len()].iter().cloned());
 
@@ -2898,8 +2904,20 @@ pub fn flat_types(
     ty: &Type,
     max_params: Option<usize>,
 ) -> Option<Vec<WasmType>> {
+    flat_types_symmetric(resolve, ty, max_params, false)
+}
+
+/// Like [`flat_types`]; in the symmetric ABI handles, futures and streams are pointers.
+pub fn flat_types_symmetric(
+    resolve: &Resolve,
+    ty: &Type,
+    max_params: Option<usize>,
+    symmetric: bool,
+) -> Option<Vec<WasmType>> {
     let max_params = max_params.unwrap_or(MAX_FLAT_PARAMS);
     let mut storage = iter::repeat_n(WasmType::I32, max_params).collect::<Vec<_>>();
     let mut flat = FlatTypes::new(storage.as_mut_slice());
-    resolve.push_flat(ty, &mut flat).then_some(flat.to_vec())
+    resolve
+        .push_flat_symmetric(ty, &mut flat, symmetric)
+        .then_some(flat.to_vec())
 }
