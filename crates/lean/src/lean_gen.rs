@@ -442,7 +442,7 @@ fn emit_func(ctx: &Ctx, out: &mut String, f: &FuncRef) -> Result<()> {
         for (n, t) in &params {
             write!(out, " ({n} : {t})")?;
         }
-        if f.async_lowered {
+        if f.is_async {
             writeln!(out, " : BaseIO ({}.Subtask {ret})\n", ctx.root)?;
         } else {
             writeln!(out, " : BaseIO {ret}\n")?;
@@ -463,7 +463,11 @@ fn emit_func(ctx: &Ctx, out: &mut String, f: &FuncRef) -> Result<()> {
         for (n, t) in &params {
             write!(out, " ({n} : {t}) →")?;
         }
-        writeln!(out, " BaseIO {ret}\n")?;
+        if f.is_async {
+            writeln!(out, " ({ret} → BaseIO Unit) → BaseIO {}.Next\n", ctx.root)?;
+        } else {
+            writeln!(out, " BaseIO {ret}\n")?;
+        }
     }
     Ok(())
 }
