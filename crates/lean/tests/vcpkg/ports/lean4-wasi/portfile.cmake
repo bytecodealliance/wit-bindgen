@@ -1,8 +1,6 @@
 vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 
-# The runtime build recipe lives next to the Lean generator so it is shared
-# with `crates/lean/runtime/build.sh`.
-get_filename_component(RUNTIME_RECIPE "${CURRENT_PORT_DIR}/../../../../runtime" ABSOLUTE)
+set(RUNTIME_RECIPE "${CURRENT_PORT_DIR}")
 
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
@@ -24,8 +22,7 @@ vcpkg_cmake_build(TARGET leanrt LOGFILE_BASE build-leanrt)
 vcpkg_cmake_build(TARGET leanInit LOGFILE_BASE build-leanInit)
 vcpkg_cmake_build(TARGET leanStd LOGFILE_BASE build-leanStd)
 
-# Same layout as `build.sh`: include/lean/*.h and lib/lib{leanrt,leanInit,leanStd}.a,
-# so the installed tree can be used directly as LEAN_WASM_RUNTIME.
+# include/lean/*.h and lib/lib{leanrt,leanInit,leanStd}.a
 file(INSTALL "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanrt.a"
              "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanInit.a"
              "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanStd.a"

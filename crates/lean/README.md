@@ -76,10 +76,9 @@ which no official toolchain provides yet. A spike showed that Lean 4.36's
 runtime, `Init` and `Std` build with wasi-sdk (`wasm32-wasip2`, no Emscripten) after a
 small patch set, and a Lean-backed component export ran under Wasmtime; async
 I/O, libuv, processes and threads are unavailable there. The test harness
-(`crates/test/src/lean.rs`) builds components, using the runtime build in
-[`runtime/`](runtime/README.md), when `LEAN_WASM_RUNTIME` (a
-directory with `include/`, `lib/libleanrt.a`, `lib/libleanInit.a` and `lib/libleanStd.a`),
-`WASI_SDK_PATH` and optionally `WASM_OPT` (Binaryen) are set, and
+(`crates/test/src/lean.rs`) builds components, using the runtime built by the vcpkg
+port in [`tests/vcpkg`](tests/vcpkg/README.md), when it is installed,
+`WASI_SDK_PATH` is set and optionally `WASM_OPT` (Binaryen), and
 every synchronous runtime test under `tests/runtime` that has a C runner (accessors, demo,
 flavorful, lists, many-arguments, map, numbers, records, resource-borrow, strings and variants)
 has a Lean implementation (`test.lean`) and a Lean runner (`runner.lean`), and passes in all four

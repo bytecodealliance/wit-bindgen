@@ -1,17 +1,27 @@
 # Lean wasm runtime via vcpkg
 
-Builds the wasm32-wasip2 Lean runtime that `LEAN_WASM_RUNTIME` must point at
-(see `crates/lean/runtime/README.md`). It wraps the same recipe as
-`crates/lean/runtime/build.sh`.
+Lean does not ship a wasm build of its runtime that works with WASI components, so the
+`lean4-wasi` overlay port in `ports/lean4-wasi` builds Lean 4.36's runtime (`leanrt`),
+`Init` and `Std` for `wasm32-wasip2` with wasi-sdk. The `wit-bindgen lean` test suite links
+components against it; the components are single threaded.
 
 ```
 export WASI_SDK_PATH=/path/to/wasi-sdk     # wasi-sdk 34 or newer
 cd crates/lean/tests/vcpkg
 vcpkg install --triplet wasm32-wasip2 --x-install-root=vcpkg_installed
-export LEAN_WASM_RUNTIME=$PWD/vcpkg_installed/wasm32-wasip2
 ```
 
-The overlay port is in `ports/lean4-wasi`, the triplet in `triplets/`.
+`wit-bindgen test` finds `vcpkg_installed/wasm32-wasip2` automatically.
 
-`wit-bindgen test` finds `vcpkg_installed/wasm32-wasip2` automatically; set
-`LEAN_WASM_RUNTIME` to use a different runtime build.
+The port downloads Lean `v4.36.0`, applies `lean-wasi.patch`, and builds the libraries with the
+`CMakeLists.txt` next to it (the triplet is in `triplets/`). The patch selects Lean's existing
+no-libuv stubs, removes signal stacks and POSIX stack and RSS queries, and adds a small
+synchronous replacement (`wasi-compat/`) for the libuv functions used by file operations.
+Processes, threads, networking, asynchronous I/O and temporary files are not available, and
+the filesystem wrappers are untested.
+
+`crates/test/src/lean.rs` compiles the generated bindings, the bridge and the Lean modules' C
+output with wasi-sdk (`--target=wasm32-wasip2`, `-fwasm-exceptions`, `-mexec-model=reactor`),
+links the three libraries and `-lunwind`, converts the legacy exception handling instructions
+with Binaryen (`wasm-opt --enable-exception-handling --translate-to-exnref`), as Wasmtime does
+not accept them, and encodes the component.

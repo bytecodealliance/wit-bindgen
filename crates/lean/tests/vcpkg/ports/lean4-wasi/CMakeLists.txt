@@ -1,5 +1,5 @@
-# Builds the Lean 4.36 runtime and `Init` for WASI. Use `build.sh` rather than
-# invoking this directly; it applies `lean-wasi.patch` to the Lean sources.
+# Builds the Lean 4.36 runtime and `Init` for WASI. Use the `lean4-wasi` vcpkg
+# port rather than invoking this directly; it applies `lean-wasi.patch` to the Lean sources.
 cmake_minimum_required(VERSION 3.21)
 project(LeanWasiRuntime LANGUAGES C CXX)
 

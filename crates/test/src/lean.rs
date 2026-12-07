@@ -10,9 +10,8 @@ use std::process::Command;
 /// generated C bridge compiles against the headers of the installed Lean
 /// toolchain. It is skipped when `lean` is not installed. Building runnable
 /// components needs a wasm build of the Lean runtime: build the vcpkg port in
-/// `crates/lean/tests/vcpkg`, which is found automatically, or set
-/// `LEAN_WASM_RUNTIME` to a directory with `include/` and
-/// `lib/lib{leanrt,leanInit,leanStd}.a`, `WASI_SDK_PATH` to wasi-sdk and optionally `WASM_OPT` to Binaryen's
+/// `crates/lean/tests/vcpkg`, which is found automatically, set
+/// `WASI_SDK_PATH` to wasi-sdk and optionally `WASM_OPT` to Binaryen's
 /// `wasm-opt`, which converts the exception handling to the format Wasmtime
 /// accepts. Without a runtime compilation is expected to fail.
 pub struct Lean;
@@ -95,7 +94,9 @@ impl LanguageMethods for Lean {
 
     fn compile(&self, runner: &Runner, compile: &Compile<'_>) -> Result<()> {
         let Some(runtime) = wasm_runtime() else {
-            bail!("building Lean components requires `LEAN_WASM_RUNTIME`")
+            bail!(
+                "building Lean components requires the `lean4-wasi` vcpkg install, see crates/lean/tests/vcpkg/README.md"
+            )
         };
         build_component(runner, compile, &runtime)
     }
@@ -144,12 +145,9 @@ impl LanguageMethods for Lean {
     }
 }
 
-/// `LEAN_WASM_RUNTIME`, or else the install of the `lean4-wasi` vcpkg port in
-/// `crates/lean/tests/vcpkg` (see its README) when it has been built.
+/// The install of the `lean4-wasi` vcpkg port in `crates/lean/tests/vcpkg`
+/// (see its README), when it has been built.
 fn wasm_runtime() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("LEAN_WASM_RUNTIME") {
-        return Some(PathBuf::from(dir));
-    }
     let installed = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../lean/tests/vcpkg/vcpkg_installed/wasm32-wasip2");
     installed

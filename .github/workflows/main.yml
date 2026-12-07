@@ -149,7 +149,7 @@ jobs:
     - uses: actions/cache@v4
       with:
         path: ~/.cache/vcpkg/archives
-        key: vcpkg-lean4-wasi-${{ hashFiles('crates/lean/tests/vcpkg/**', 'crates/lean/runtime/**') }}
+        key: vcpkg-lean4-wasi-${{ hashFiles('crates/lean/tests/vcpkg/**') }}
       if: matrix.lang == 'lean'
     - name: Build the wasm Lean runtime
       run: |
