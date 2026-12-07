@@ -1048,8 +1048,8 @@ fn is_prim_type_id(resolve: &Resolve, id: TypeId) -> bool {
         | TypeDefKind::Result(_)
         | TypeDefKind::Future(_)
         | TypeDefKind::Stream(_)
+        | TypeDefKind::FixedLengthList(..)
         | TypeDefKind::Unknown => false,
-        TypeDefKind::FixedLengthList(..) => todo!(),
         TypeDefKind::Map(key, value) => is_prim_type(resolve, key) && is_prim_type(resolve, value),
     }
 }
@@ -1135,7 +1135,11 @@ pub fn push_ty_name(resolve: &Resolve, ty: &Type, src: &mut String) {
                     push_ty_name(resolve, &Type::Id(*resource), src);
                 }
                 TypeDefKind::Unknown => unreachable!(),
-                TypeDefKind::FixedLengthList(..) => todo!(),
+                TypeDefKind::FixedLengthList(ty, size) => {
+                    src.push_str("array_");
+                    push_ty_name(resolve, ty, src);
+                    src.push_str(&format!("_{size}"));
+                }
                 TypeDefKind::Map(key, value) => {
                     src.push_str("map_");
                     push_ty_name(resolve, key, src);
@@ -1351,11 +1355,11 @@ impl Return {
             | TypeDefKind::Record(_)
             | TypeDefKind::List(_)
             | TypeDefKind::Map(..)
+            | TypeDefKind::FixedLengthList(..)
             | TypeDefKind::Variant(_) => {}
 
             TypeDefKind::Resource => todo!("return_single for resource"),
             TypeDefKind::Unknown => unreachable!(),
-            TypeDefKind::FixedLengthList(..) => todo!(),
         }
 
         self.retptrs.push(*orig_ty);
@@ -1704,13 +1708,18 @@ void __wasm_export_{ns}_{snake}_dtor({ns}_{snake}_t* arg) {{
 
     fn type_fixed_length_list(
         &mut self,
-        _id: TypeId,
+        id: TypeId,
         _name: &str,
-        _ty: &Type,
-        _size: u32,
-        _docs: &Docs,
+        ty: &Type,
+        size: u32,
+        docs: &Docs,
     ) {
-        todo!("named fixed-length list types are not yet supported in the C backend")
+        self.src.h_defs("\n");
+        self.docs(docs, SourceType::HDefs);
+        self.start_typedef_struct(id);
+        self.print_ty(SourceType::HDefs, ty);
+        uwriteln!(self.src.h_defs, " elems[{size}];");
+        self.finish_typedef_struct(id);
     }
 
     fn type_map(&mut self, id: TypeId, _name: &str, key: &Type, value: &Type, docs: &Docs) {
@@ -1836,14 +1845,14 @@ impl<'a> wit_bindgen_core::AnonymousTypeGenerator<'a> for InterfaceGenerator<'a>
         todo!("print_anonymous_type for type");
     }
 
-    fn anonymous_type_fixed_length_list(
-        &mut self,
-        _id: TypeId,
-        _ty: &Type,
-        _size: u32,
-        _docs: &Docs,
-    ) {
-        todo!("print_anonymous_type for fixed length list");
+    fn anonymous_type_fixed_length_list(&mut self, id: TypeId, ty: &Type, size: u32, _docs: &Docs) {
+        self.src.h_defs("\ntypedef ");
+        self.src.h_defs("struct {\n");
+        let ty = self.r#gen.type_name(ty);
+        uwriteln!(self.src.h_defs, "{ty} elems[{size}];");
+        self.src.h_defs("}");
+        self.src.h_defs(" ");
+        self.print_typedef_target(id);
     }
 
     fn anonymous_type_map(&mut self, id: TypeId, key: &Type, value: &Type, _docs: &Docs) {
@@ -2034,7 +2043,11 @@ impl InterfaceGenerator<'_> {
                 self.free(&Type::Id(*id), "*ptr");
             }
             TypeDefKind::Unknown => unreachable!(),
-            TypeDefKind::FixedLengthList(..) => todo!(),
+            TypeDefKind::FixedLengthList(t, size) => {
+                uwriteln!(self.src.c_helpers, "for (size_t i = 0; i < {size}; i++) {{");
+                self.free(t, "&ptr->elems[i]");
+                self.src.c_helpers("}\n");
+            }
             TypeDefKind::Map(key, value) => {
                 let entry_name = self.map_entry_typename(id);
                 self.src.c_helpers("size_t map_len = ptr->len;\n");
@@ -2781,7 +2794,7 @@ void {name}_return({return_ty}) {{
                 TypeDefKind::Type(ty) => self.contains_droppable_borrow(ty),
 
                 TypeDefKind::Unknown => false,
-                TypeDefKind::FixedLengthList(..) => todo!(),
+                TypeDefKind::FixedLengthList(ty, _) => self.contains_droppable_borrow(ty),
                 TypeDefKind::Map(key, value) => {
                     self.contains_droppable_borrow(key) || self.contains_droppable_borrow(value)
                 }
@@ -3692,6 +3705,61 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 ));
             }
 
+            Instruction::FixedLengthListLower { size, .. } => {
+                for i in 0..*size {
+                    results.push(format!("({}).elems[{i}]", operands[0]));
+                }
+            }
+            Instruction::FixedLengthListLift { id, .. } => {
+                let name = self.r#gen.r#gen.type_name(&Type::Id(*id));
+                results.push(format!("({name}) {{ {{ {} }} }}", operands.join(", ")));
+            }
+            Instruction::FixedLengthListLowerToMemory { element, size, id } => {
+                let (body, results) = self.blocks.pop().unwrap();
+                assert!(results.is_empty());
+                let name = self.r#gen.r#gen.type_name(&Type::Id(*id));
+                let elem_name = self.r#gen.r#gen.type_name(element);
+                let array = self.locals.tmp("array");
+                let addr = self.locals.tmp("addr");
+                let i = self.locals.tmp("i");
+                let elem_size = self.r#gen.r#gen.sizes.size(element);
+                uwriteln!(self.src, "{{");
+                uwriteln!(self.src, "{name} {array} = {};", operands[0]);
+                uwriteln!(self.src, "uint8_t *{addr} = (uint8_t *) ({});", operands[1]);
+                uwriteln!(self.src, "for (size_t {i} = 0; {i} < {size}; {i}++) {{");
+                uwriteln!(self.src, "{elem_name} e = {array}.elems[{i}];");
+                uwriteln!(
+                    self.src,
+                    "uint8_t *base = {addr} + {i} * {};",
+                    elem_size.format(POINTER_SIZE_EXPRESSION)
+                );
+                uwriteln!(self.src, "(void) e;\n(void) base;");
+                uwrite!(self.src, "{body}");
+                uwriteln!(self.src, "}}\n}}");
+            }
+            Instruction::FixedLengthListLiftFromMemory { element, size, id } => {
+                let (body, block_results) = self.blocks.pop().unwrap();
+                let name = self.r#gen.r#gen.type_name(&Type::Id(*id));
+                let array = self.locals.tmp("array");
+                let addr = self.locals.tmp("addr");
+                let i = self.locals.tmp("i");
+                let elem_size = self.r#gen.r#gen.sizes.size(element);
+                uwriteln!(self.src, "{name} {array};");
+                uwriteln!(self.src, "{{");
+                uwriteln!(self.src, "uint8_t *{addr} = (uint8_t *) ({});", operands[0]);
+                uwriteln!(self.src, "for (size_t {i} = 0; {i} < {size}; {i}++) {{");
+                uwriteln!(
+                    self.src,
+                    "uint8_t *base = {addr} + {i} * {};",
+                    elem_size.format(POINTER_SIZE_EXPRESSION)
+                );
+                uwriteln!(self.src, "(void) base;");
+                uwrite!(self.src, "{body}");
+                uwriteln!(self.src, "{array}.elems[{i}] = {};", block_results[0]);
+                uwriteln!(self.src, "}}\n}}");
+                results.push(array);
+            }
+
             Instruction::IterElem { .. } => results.push("e".to_string()),
             Instruction::IterMapKey { .. } => results.push("map_key".to_string()),
             Instruction::IterMapValue { .. } => results.push("map_value".to_string()),
@@ -4202,12 +4270,12 @@ pub fn is_arg_by_pointer(resolve: &Resolve, ty: &Type) -> bool {
             TypeDefKind::Tuple(_)
             | TypeDefKind::Record(_)
             | TypeDefKind::List(_)
+            | TypeDefKind::FixedLengthList(..)
             | TypeDefKind::Map(..) => true,
             TypeDefKind::Future(_) => false,
             TypeDefKind::Stream(_) => false,
             TypeDefKind::Resource => todo!("is_arg_by_pointer for resource"),
             TypeDefKind::Unknown => unreachable!(),
-            TypeDefKind::FixedLengthList(..) => todo!(),
         },
         Type::String => true,
         _ => false,
