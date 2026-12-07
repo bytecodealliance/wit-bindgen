@@ -442,7 +442,11 @@ fn emit_func(ctx: &Ctx, out: &mut String, f: &FuncRef) -> Result<()> {
         for (n, t) in &params {
             write!(out, " ({n} : {t})")?;
         }
-        writeln!(out, " : BaseIO {ret}\n")?;
+        if f.async_lowered {
+            writeln!(out, " : BaseIO ({}.Subtask {ret})\n", ctx.root)?;
+        } else {
+            writeln!(out, " : BaseIO {ret}\n")?;
+        }
     } else {
         let symbol = crate::bridge::export_symbol(&c_name);
         writeln!(

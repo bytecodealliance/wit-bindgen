@@ -12,6 +12,7 @@ use anyhow::{Result, bail};
 use std::collections::HashSet;
 use std::fmt::Write;
 use wit_bindgen_c::{is_arg_by_pointer, to_c_ident};
+use wit_bindgen_core::abi::AbiVariant;
 use wit_bindgen_core::wit_parser::*;
 
 /// Symbol of the C function, defined by the bridge, that implements the Lean
@@ -829,9 +830,119 @@ lean_object *{sym}(uint32_t h) {{
         Ok(CSig { params, ret })
     }
 
+    /// An import bound with the async lowering. The call, with the converted
+    /// parameters and the space for the result, is kept alive by the `Subtask`
+    /// returned.
+    fn async_import(&mut self, f: &FuncRef, funcs: &mut String) -> Result<()> {
+        let imp = true;
+        let resolve = self.resolve();
+        let c_name = self.ctx.c_func_name(f);
+        let symbol = import_symbol(&c_name);
+        let sig = resolve.wasm_signature(self.ctx.world, AbiVariant::GuestImportAsync, f.func);
+        let idents = f
+            .func
+            .params
+            .iter()
+            .map(|p| wit_bindgen_c::to_c_ident(&p.name))
+            .collect::<Vec<_>>();
+        // The parameters are stored by the call, either as members of the
+        // structure the C function takes or in a member of their own.
+        let in_struct = sig.indirect_params && f.func.params.len() > 1;
+        let mut fields = String::new();
+        let mut places = Vec::new();
+        for (i, p) in f.func.params.iter().enumerate() {
+            let cty = self.ctype(imp, &p.ty)?;
+            if in_struct {
+                places.push(format!("c->args.{}", idents[i]));
+            } else {
+                writeln!(fields, "    {cty} c{i};")?;
+                places.push(format!("c->c{i}"));
+            }
+        }
+        if in_struct {
+            writeln!(fields, "    {c_name}_args_t args;")?;
+        }
+        let mut body = String::new();
+        let mut cleanup = String::new();
+        let mut c_args = Vec::new();
+        for (i, p) in f.func.params.iter().enumerate() {
+            let lean_ty = repr_of(resolve, &p.ty);
+            if lean_ty == Repr::Obj {
+                writeln!(fields, "    lean_object *a{i};")?;
+                writeln!(body, "    c->a{i} = a{i};")?;
+                writeln!(cleanup, "    lean_dec(c->a{i});")?;
+            }
+            writeln!(
+                body,
+                "    {}",
+                self.from_lean(imp, &p.ty, &format!("a{i}"), &places[i])?
+            )?;
+            let free = self.free(imp, &p.ty, &format!("&{}", places[i]))?;
+            if !free.is_empty() {
+                writeln!(cleanup, "    {free}")?;
+            }
+            if !in_struct {
+                let by_ptr = sig.indirect_params;
+                c_args.push(format!("{}{}", if by_ptr { "&" } else { "" }, places[i]));
+            }
+        }
+        if in_struct {
+            c_args.push("&c->args".to_string());
+        }
+        let (take, ret_free) = match &f.func.result {
+            Some(ty) => {
+                let cty = self.ctype(imp, ty)?;
+                writeln!(fields, "    {cty} result;")?;
+                c_args.push("&c->result".to_string());
+                let conv = self.to_lean_boxed(imp, ty, "c->result")?;
+                let free = self.free(imp, ty, "&c->result")?;
+                (
+                    format!("    lean_object *res = {conv};\n    {free}\n    return res;"),
+                    free,
+                )
+            }
+            None => ("    return lean_box(0);".to_string(), String::new()),
+        };
+        let lean_params = f
+            .func
+            .params
+            .iter()
+            .map(|p| repr_of(resolve, &p.ty).c_type())
+            .collect::<Vec<_>>();
+        let params = if lean_params.is_empty() {
+            "void".to_string()
+        } else {
+            lean_params
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{t} a{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        writeln!(funcs, "\n// Import `{}`, lowered async", f.func.name)?;
+        writeln!(funcs, "typedef struct {{\n{fields}}} wl_call_{c_name};")?;
+        writeln!(
+            funcs,
+            "static lean_object *wl_take_{c_name}(void *p) {{\n    wl_call_{c_name} *c = p;\n{take}\n}}"
+        )?;
+        writeln!(
+            funcs,
+            "static void wl_cleanup_{c_name}(void *p, int owns_result) {{\n    wl_call_{c_name} *c = p;\n    (void) owns_result;\n{cleanup}    if (owns_result) {{\n        {ret_free}\n    }}\n    free(c);\n}}"
+        )?;
+        writeln!(
+            funcs,
+            "lean_object *{symbol}({params}) {{\n    wl_call_{c_name} *c = calloc(1, sizeof(*c));\n{body}    uint32_t status = {c_name}({});\n    return wl_subtask_new(status, c, wl_take_{c_name}, wl_cleanup_{c_name});\n}}",
+            c_args.join(", ")
+        )?;
+        Ok(())
+    }
+
     fn func(&mut self, f: &FuncRef, decls: &mut String, funcs: &mut String) -> Result<()> {
         let imp = f.in_import;
         set_export_side(!imp && f.iface.is_some());
+        if f.async_lowered {
+            return self.async_import(f, funcs);
+        }
         let sig = self.c_signature(f)?;
         let resolve = self.resolve();
         let c_name = self.ctx.c_func_name(f);
