@@ -142,7 +142,7 @@ impl<'a, 'b> Bridge<'a, 'b> {
             Type::Id(id) => match kind_of(self.resolve(), ty) {
                 Kind::Own(r) | Kind::Borrow(r) => {
                     let own = matches!(kind_of(self.resolve(), ty), Kind::Own(_));
-                    let info = self.ctx.c.resource_info(r).ok_or_else(|| {
+                    let info = self.info_of(r).ok_or_else(|| {
                         anyhow::anyhow!(
                             "not yet implemented: a resource that is both imported and exported"
                         )
@@ -164,11 +164,18 @@ impl<'a, 'b> Bridge<'a, 'b> {
         })
     }
 
+    /// The C information about the resource for the side being generated.
+    fn info_of(&self, r: TypeId) -> Option<&wit_bindgen_c::ResourceInfo> {
+        if is_both_resource(r) {
+            self.ctx.c.resource_info_in(!is_exported_resource(r), r)
+        } else {
+            self.ctx.c.resource_info(r)
+        }
+    }
+
     fn prefix(&self, r: TypeId) -> Result<String> {
         Ok(self
-            .ctx
-            .c
-            .resource_info(r)
+            .info_of(r)
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "not yet implemented: a resource that is both imported and exported"
@@ -186,21 +193,26 @@ impl<'a, 'b> Bridge<'a, 'b> {
             if !matches!(def.kind, TypeDefKind::Resource) {
                 continue;
             }
-            let Some(info) = self.ctx.c.resource_info(id) else {
-                continue;
+            // A resource that is both imported and exported has both kinds of helpers.
+            let sides: &[bool] = if is_both_resource(id) {
+                &[true, false]
+            } else {
+                &[false]
             };
-            let p = &info.prefix;
-            let imported = self.resolve().worlds[self.ctx.world]
-                .imports
-                .values()
-                .any(|item| matches!(item, WorldItem::Interface { id: i, .. } if self.resolve().interfaces[*i].types.values().any(|t| *t == id)));
-            if imported && is_exported_resource(id) {
-                bail!("not yet implemented: a resource that is both imported and exported");
-            }
-            if is_exported_resource(id) {
-                writeln!(
-                    out,
-                    r#"
+            for &import_side in sides {
+                set_export_side(!import_side);
+                let Some(info) = (if is_both_resource(id) {
+                    self.ctx.c.resource_info_in(import_side, id)
+                } else {
+                    self.ctx.c.resource_info(id)
+                }) else {
+                    continue;
+                };
+                let p = &info.prefix;
+                if is_exported_resource(id) {
+                    writeln!(
+                        out,
+                        r#"
 struct {rep} {{ lean_object *obj; }};
 
 void {p}_destructor({rep} *rep) {{
@@ -228,23 +240,25 @@ static {own} wl_new_{p}(lean_object *o) {{
     rep->obj = o;
     return {p}_new(rep);
 }}"#,
-                    rep = info.rep,
-                    own = info.own,
-                    borrow = info.borrow,
-                )?;
-            } else {
-                writeln!(
-                    out,
-                    r#"
+                        rep = info.rep,
+                        own = info.own,
+                        borrow = info.borrow,
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        r#"
 lean_object *{sym}(uint32_t h) {{
     {p}_drop_own(({own}) {{ (int32_t) h }});
     return lean_box(0);
 }}"#,
-                    sym = drop_symbol(p),
-                    own = info.own,
-                )?;
+                        sym = drop_symbol(p),
+                        own = info.own,
+                    )?;
+                }
             }
         }
+        set_export_side(false);
         Ok(out)
     }
 
@@ -817,6 +831,7 @@ lean_object *{sym}(uint32_t h) {{
 
     fn func(&mut self, f: &FuncRef, decls: &mut String, funcs: &mut String) -> Result<()> {
         let imp = f.in_import;
+        set_export_side(!imp && f.iface.is_some());
         let sig = self.c_signature(f)?;
         let resolve = self.resolve();
         let c_name = self.ctx.c_func_name(f);
