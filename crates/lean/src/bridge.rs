@@ -31,8 +31,8 @@ pub fn drop_symbol(prefix: &str) -> String {
     format!("lean_wit_drop_{prefix}")
 }
 
-struct Bridge<'a, 'b> {
-    ctx: &'b Ctx<'a>,
+pub(crate) struct Bridge<'a, 'b> {
+    pub(crate) ctx: &'b Ctx<'a>,
     /// Converter definitions, in dependency order.
     defs: String,
     done: HashSet<String>,
@@ -100,9 +100,10 @@ static void wl_init(void) {{
     )?;
     out.push_str(&decls);
     out.push_str(&b.resources()?);
-    out.push_str(&crate::async_::bridge(ctx)?);
+    let async_ = crate::async_::bridge(&mut b)?;
     out.push_str("\n// Conversions between C structures and Lean values\n");
     out.push_str(&b.defs);
+    out.push_str(&async_);
     out.push_str("\n// Functions\n");
     out.push_str(&funcs);
     Ok(out)
@@ -119,6 +120,10 @@ impl<'a, 'b> Bridge<'a, 'b> {
     }
 
     /// The C type of `ty` as spelled in the generated header.
+    pub(crate) fn ctype_of(&self, imp: bool, ty: &Type) -> Result<String> {
+        self.ctype(imp, ty)
+    }
+
     fn ctype(&self, imp: bool, ty: &Type) -> Result<String> {
         Ok(match ty {
             Type::Bool => "bool".into(),
@@ -305,7 +310,7 @@ lean_object *{sym}(uint32_t h) {{
         })
     }
 
-    fn to_lean_boxed(&mut self, imp: bool, ty: &Type, lv: &str) -> Result<String> {
+    pub(crate) fn to_lean_boxed(&mut self, imp: bool, ty: &Type, lv: &str) -> Result<String> {
         let e = self.to_lean(imp, ty, lv)?;
         Ok(repr_of(self.resolve(), ty).box_expr(&e))
     }
@@ -358,13 +363,19 @@ lean_object *{sym}(uint32_t h) {{
         })
     }
 
-    fn from_lean_boxed(&mut self, imp: bool, ty: &Type, lean: &str, dst: &str) -> Result<String> {
+    pub(crate) fn from_lean_boxed(
+        &mut self,
+        imp: bool,
+        ty: &Type,
+        lean: &str,
+        dst: &str,
+    ) -> Result<String> {
         let unboxed = repr_of(self.resolve(), ty).unbox_expr(lean);
         self.from_lean(imp, ty, &unboxed, dst)
     }
 
     /// A statement deeply freeing the C value at pointer `ptr`.
-    fn free(&mut self, imp: bool, ty: &Type, ptr: &str) -> Result<String> {
+    pub(crate) fn free(&mut self, imp: bool, ty: &Type, ptr: &str) -> Result<String> {
         if !self.needs_free(ty) {
             return Ok(String::new());
         }

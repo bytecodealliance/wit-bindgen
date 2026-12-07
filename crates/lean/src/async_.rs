@@ -7,11 +7,13 @@
 //! an operation lives in a `ReadBuf` or `WriteBuf`, which must be kept alive
 //! until the operation finishes.
 //!
-//! Only payloads of primitive types, and no payload at all, are supported.
+//! Payloads are converted with the same converters as function parameters. A
+//! buffer holds the C representation of the items, and frees what it owns
+//! when it is released.
 
 use crate::Ctx;
-use crate::repr::*;
-use anyhow::{Result, bail};
+use crate::bridge::Bridge;
+use anyhow::Result;
 use std::fmt::Write;
 use wit_bindgen_core::wit_parser::*;
 
@@ -20,74 +22,17 @@ struct Helper {
     /// Prefix of the C helper functions.
     name: String,
     stream: bool,
-    /// The primitive payload, if any.
+    /// The payload, if any.
     payload: Option<Type>,
+    /// The Lean spelling of the payload.
+    lean: String,
 }
 
-/// The Lean spelling of a payload, which must be primitive.
-pub fn payload_type(ctx: &Ctx, payload: Option<&Type>) -> Result<&'static str> {
-    let Some(ty) = payload else {
-        return Ok("Unit");
-    };
-    Ok(match kind_of(ctx.resolve, ty) {
-        Kind::Bool => "Bool",
-        Kind::U8 => "UInt8",
-        Kind::S8 => "Int8",
-        Kind::U16 => "UInt16",
-        Kind::S16 => "Int16",
-        Kind::U32 => "UInt32",
-        Kind::S32 => "Int32",
-        Kind::U64 => "UInt64",
-        Kind::S64 => "Int64",
-        Kind::F32 => "Float32",
-        Kind::F64 => "Float",
-        Kind::Char => "Char",
-        _ => bail!(
-            "futures and streams of `{}` are not supported by the Lean generator, only those with a primitive payload or none",
-            ty_name(ctx.resolve, ty)
-        ),
-    })
-}
-
-fn ty_name(resolve: &Resolve, ty: &Type) -> String {
-    let mut s = String::new();
-    wit_bindgen_c::push_ty_name(resolve, ty, &mut s);
-    s
-}
-
-/// The primitive type behind `ty` with aliases resolved.
-fn prim(resolve: &Resolve, ty: &Type) -> Type {
-    match kind_of(resolve, ty) {
-        Kind::Bool => Type::Bool,
-        Kind::U8 => Type::U8,
-        Kind::S8 => Type::S8,
-        Kind::U16 => Type::U16,
-        Kind::S16 => Type::S16,
-        Kind::U32 => Type::U32,
-        Kind::S32 => Type::S32,
-        Kind::U64 => Type::U64,
-        Kind::S64 => Type::S64,
-        Kind::F32 => Type::F32,
-        Kind::F64 => Type::F64,
-        Kind::Char => Type::Char,
-        _ => unreachable!("payload checked by `payload_type`"),
-    }
-}
-
-fn c_type(ty: &Type) -> &'static str {
-    match ty {
-        Type::Bool => "bool",
-        Type::U8 => "uint8_t",
-        Type::S8 => "int8_t",
-        Type::U16 => "uint16_t",
-        Type::S16 => "int16_t",
-        Type::U32 | Type::Char => "uint32_t",
-        Type::S32 => "int32_t",
-        Type::U64 => "uint64_t",
-        Type::S64 => "int64_t",
-        Type::F32 => "float",
-        Type::F64 => "double",
-        _ => unreachable!(),
+/// The Lean spelling of a payload.
+pub fn payload_type(ctx: &Ctx, payload: Option<&Type>) -> Result<String> {
+    match payload {
+        None => Ok("Unit".into()),
+        Some(ty) => crate::lean_gen::lean_type(ctx, ty),
     }
 }
 
@@ -100,60 +45,48 @@ fn helpers(ctx: &Ctx) -> Result<Vec<Helper>> {
             _ => continue,
         };
         let lean = payload_type(ctx, payload.as_ref())?;
-        let payload = payload.as_ref().map(|t| prim(ctx.resolve, t));
         // Types with the same payload are the same Lean type.
-        if out
-            .iter()
-            .any(|h| h.stream == stream && payload_lean(&h.payload) == lean)
-        {
+        if out.iter().any(|h| h.stream == stream && h.lean == lean) {
             continue;
         }
         out.push(Helper {
             name: name.clone(),
             stream,
-            payload,
+            payload: *payload,
+            lean,
         });
     }
     Ok(out)
-}
-
-fn payload_lean(payload: &Option<Type>) -> &'static str {
-    match payload {
-        None => "Unit",
-        Some(Type::Bool) => "Bool",
-        Some(Type::U8) => "UInt8",
-        Some(Type::S8) => "Int8",
-        Some(Type::U16) => "UInt16",
-        Some(Type::S16) => "Int16",
-        Some(Type::U32) => "UInt32",
-        Some(Type::S32) => "Int32",
-        Some(Type::U64) => "UInt64",
-        Some(Type::S64) => "Int64",
-        Some(Type::F32) => "Float32",
-        Some(Type::F64) => "Float",
-        Some(Type::Char) => "Char",
-        Some(_) => unreachable!(),
-    }
 }
 
 fn kind_name(h: &Helper) -> &'static str {
     if h.stream { "Stream" } else { "Future" }
 }
 
-/// The Lean declarations of the types and operations on futures and streams,
-/// or nothing if the world does not use any.
-pub fn lean(ctx: &Ctx) -> Result<String> {
+/// The Lean declarations of the types of futures and streams, or nothing if
+/// the world does not use any.
+pub fn lean_prelude(ctx: &Ctx) -> Result<String> {
+    if helpers(ctx)?.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "namespace {}\n\n{LEAN_PRELUDE}end {}\n\n",
+        ctx.root, ctx.root
+    ))
+}
+
+/// The operations on each payload type, which come after the types they use.
+pub fn lean_ops(ctx: &Ctx) -> Result<String> {
     let helpers = helpers(ctx)?;
     if helpers.is_empty() {
         return Ok(String::new());
     }
     let mut out = String::new();
     writeln!(out, "namespace {}\n", ctx.root)?;
-    out.push_str(LEAN_PRELUDE);
     let mut taken = std::collections::HashSet::new();
     for h in helpers.iter() {
         let kind = kind_name(h);
-        let alpha = payload_lean(&h.payload);
+        let alpha = h.lean.as_str();
         let n = &h.name;
         let read_extra = if h.stream { " → UInt32" } else { "" };
         let ty = |what: &str| format!("{kind}{what} {alpha}");
@@ -211,7 +144,7 @@ pub fn lean(ctx: &Ctx) -> Result<String> {
             out,
             "instance : {kind}Ops {alpha} := ⟨Raw.{n}_new, Raw.{n}_read, Raw.{n}_write,\n  Raw.{n}_cancel_read, Raw.{n}_cancel_write, Raw.{n}_drop_readable, Raw.{n}_drop_writable⟩\n"
         )?;
-        if taken.insert(alpha) {
+        if taken.insert(alpha.to_string()) {
             writeln!(out, "instance : BufOps {alpha} := ⟨Raw.{n}_take⟩\n")?;
         }
     }
@@ -392,7 +325,8 @@ end ReadBuf
 
 /// The C bridge for futures and streams, or nothing if the world does not use
 /// any.
-pub fn bridge(ctx: &Ctx) -> Result<String> {
+pub fn bridge(b: &mut Bridge) -> Result<String> {
+    let ctx = b.ctx;
     let helpers = helpers(ctx)?;
     if helpers.is_empty() {
         return Ok(String::new());
@@ -406,10 +340,17 @@ pub fn bridge(ctx: &Ctx) -> Result<String> {
         out,
         r#"
 // Futures and streams
-typedef struct {{ void *buf; size_t bytes; }} wl_slot;
+typedef struct {{
+    void *buf;
+    size_t bytes;
+    // The items to free, with `free_items`, when the slot is.
+    size_t n;
+    void (*free_items)(void *, size_t);
+}} wl_slot;
 
 static void wl_slot_finalize(void *p) {{
     wl_slot *s = p;
+    if (s->free_items && s->n) s->free_items(s->buf, s->n);
     free(s->buf);
     free(s);
 }}
@@ -427,13 +368,15 @@ static lean_external_class *wl_slot_class(void) {{
 
 static lean_object *wl_slot_new(size_t bytes) {{
     wl_slot *s = malloc(sizeof(*s));
-    s->buf = malloc(bytes ? bytes : 1);
+    s->buf = calloc(1, bytes ? bytes : 1);
     s->bytes = bytes;
+    s->n = 0;
+    s->free_items = NULL;
     return lean_alloc_external(wl_slot_class(), s);
 }}
 
-static void *wl_slot_buf(lean_object *o) {{
-    return ((wl_slot *) lean_get_external_data(o))->buf;
+static wl_slot *wl_slot_get(lean_object *o) {{
+    return (wl_slot *) lean_get_external_data(o);
 }}
 
 // The buffer must outlive its operation, and this call, which the compiler
@@ -487,29 +430,48 @@ lean_object *lean_wit_waitable_set_poll(uint32_t set) {{
     )?;
     for h in helpers.iter() {
         let n = &h.name;
-        let (elem, size, to_boxed, from_boxed) = match &h.payload {
+        // The converters of a named type depend on whether it is imported.
+        let imp = match &h.payload {
+            Some(Type::Id(id)) => ctx.c.type_name_of(true, *id).is_some(),
+            _ => true,
+        };
+        let (elem, to_boxed, from_stmt, free_stmt) = match &h.payload {
             None => (
                 "uint8_t".to_string(),
-                "0".to_string(),
                 "lean_box(0)".to_string(),
                 None,
+                String::new(),
             ),
             Some(ty) => {
-                let c = c_type(ty);
-                let repr = repr_of_prim(ty);
+                let c = b.ctype_of(imp, ty)?;
                 (
-                    c.to_string(),
-                    format!("sizeof({c})"),
-                    repr.box_expr(&format!("(({}) (((({c}*) buf)[i])))", repr.c_type())),
-                    Some(from_boxed_stmt(ty, c, repr)),
+                    c.clone(),
+                    b.to_lean_boxed(imp, ty, &format!("((({c}*) buf)[i])"))?,
+                    Some(b.from_lean_boxed(imp, ty, "v", &format!("((({c}*) buf)[i])"))?),
+                    b.free(imp, ty, &format!("&((({c}*) buf)[i])"))?,
                 )
             }
         };
-        let read_len = if h.stream { "n" } else { "1" };
-        let buf_arg = if h.payload.is_some() {
-            format!("({elem}*) wl_slot_buf(slot)")
+        let size = if h.payload.is_some() {
+            format!("sizeof({elem})")
+        } else {
+            "0".to_string()
+        };
+        let has_free = !free_stmt.is_empty();
+        let free_fn = if has_free {
+            write!(
+                out,
+                "\nstatic void wl_free_items_{n}(void *buf, size_t n) {{\n    for (size_t i = 0; i < n; i++) {{\n        {free_stmt}\n    }}\n}}\n"
+            )?;
+            format!("wl_free_items_{n}")
         } else {
             "NULL".to_string()
+        };
+        let read_len = if h.stream { "n" } else { "1" };
+        let buf_arg = if h.payload.is_some() {
+            "wl_slot_get(slot)->buf"
+        } else {
+            "NULL"
         };
         // The C helpers take a buffer for a payload and, for streams, a length.
         let read_call = match (h.payload.is_some(), h.stream) {
@@ -520,16 +482,16 @@ lean_object *lean_wit_waitable_set_poll(uint32_t set) {{
         };
         let write_call = match (h.payload.is_some(), h.stream) {
             (false, false) => format!("{n}_write(w)"),
-            (true, false) => format!("{n}_write(w, (const {elem}*) wl_slot_buf(slot))"),
+            (true, false) => format!("{n}_write(w, {buf_arg})"),
             (false, true) => format!("{n}_write(w, n)"),
-            (true, true) => format!("{n}_write(w, (const {elem}*) wl_slot_buf(slot), n)"),
+            (true, true) => format!("{n}_write(w, {buf_arg}, n)"),
         };
         let write_len = if h.stream {
             "size_t n = lean_array_size(arr);"
         } else {
             "size_t n = 1;"
         };
-        let from_loop = match &from_boxed {
+        let from_loop = match &from_stmt {
             Some(f) => format!(
                 "    for (size_t i = 0; i < n; i++) {{\n        lean_object *v = lean_array_get_core(arr, i);\n        {f}\n    }}\n"
             ),
@@ -554,19 +516,22 @@ lean_object *lean_wit_async_{n}_read(uint32_t r{read_params_decl}) {{
 lean_object *lean_wit_async_{n}_write(uint32_t w, lean_object *arr) {{
     {write_len}
     lean_object *slot = wl_slot_new({size} * n);
-    {elem} *buf = wl_slot_buf(slot);
+    {elem} *buf = wl_slot_get(slot)->buf;
+    wl_slot_get(slot)->n = n;
+    wl_slot_get(slot)->free_items = {free_fn};
 {from_loop}    lean_dec(arr);
     uint32_t st = {write_call};
     return wl_pair(lean_box_uint32(st), slot);
 }}
 
 lean_object *lean_wit_async_{n}_take(b_lean_obj_arg slot, uint32_t count) {{
-    {elem} *buf = wl_slot_buf(slot);
+    {elem} *buf = wl_slot_get(slot)->buf;
     {take_clamp}
     lean_object *r = lean_alloc_array(count, count);
     for (size_t i = 0; i < count; i++) {{
         lean_array_set_core(r, i, {to_boxed});
     }}
+    {take_free}
     return r;
 }}
 
@@ -591,34 +556,18 @@ lean_object *lean_wit_async_{n}_drop_writable(uint32_t w) {{
             read_params_decl = if h.stream { ", uint32_t n" } else { "" },
             take_clamp = if h.payload.is_some() {
                 format!(
-                    "size_t cap = ((wl_slot *) lean_get_external_data(slot))->bytes / {size};\n    if (count > cap) count = cap;"
+                    "size_t cap = wl_slot_get(slot)->bytes / {size};\n    if (count > cap) count = cap;"
                 )
+            } else {
+                String::new()
+            },
+            // The items are copied, so what they own is freed and cannot be taken again.
+            take_free = if has_free {
+                format!("{free_fn}(buf, count);\n    wl_slot_get(slot)->bytes = 0;")
             } else {
                 String::new()
             },
         )?;
     }
     Ok(out)
-}
-
-fn repr_of_prim(ty: &Type) -> Repr {
-    match ty {
-        Type::Bool | Type::U8 | Type::S8 => Repr::U8,
-        Type::U16 | Type::S16 => Repr::U16,
-        Type::U32 | Type::S32 | Type::Char => Repr::U32,
-        Type::U64 | Type::S64 => Repr::U64,
-        Type::F32 => Repr::F32,
-        Type::F64 => Repr::F64,
-        _ => unreachable!(),
-    }
-}
-
-/// A statement storing the boxed Lean value `v` into `buf[i]`.
-fn from_boxed_stmt(ty: &Type, c: &str, repr: Repr) -> String {
-    let unboxed = repr.unbox_expr("v");
-    if matches!(ty, Type::Bool) {
-        format!("(({c}*) buf)[i] = ({unboxed}) != 0;")
-    } else {
-        format!("(({c}*) buf)[i] = ({c}) ({unboxed});")
-    }
 }

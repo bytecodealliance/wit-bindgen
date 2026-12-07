@@ -31,3 +31,24 @@ def need (name : String) (ok : Bool) : BaseIO Unit :=
   need "char: value" ((← buf.take 1) == #['λ'])
   buf.release
   x.drop
+
+@[export lean_exports_test_take_string] def takeString : Test.I.Export.takeString := fun x => do
+  let (st, buf) ← x.read 3
+  need "string: read completes" (!st.isBlocked && st.state == .completed && st.count == 3)
+  need "string: items" ((← buf.take st.count) == #["a", "", "héllo λ"])
+  -- The items were consumed.
+  need "string: taken once" ((← buf.take st.count).isEmpty)
+  buf.release
+  x.drop
+@[export lean_exports_test_take_entry] def takeEntry : Test.I.Export.takeEntry := fun x => do
+  let (st, buf) ← x.read 2
+  need "entry: read completes" (!st.isBlocked && st.state == .completed && st.count == 2)
+  need "entry: items" ((← buf.take st.count) == #[{ name := "one", values := #[1, 2] }, { name := "", values := #[] }])
+  buf.release
+  x.drop
+@[export lean_exports_test_future_option] def futureOption : Test.I.Export.futureOption := fun x => do
+  let (st, buf) ← x.read
+  need "option: read completes" (!st.isBlocked && st.state == .completed)
+  need "option: value" ((← buf.take 1) == #[some "present"])
+  buf.release
+  x.drop
