@@ -79,11 +79,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         # moonbit removed from language matrix for now - causing CI failures
-        lang: [c, rust, csharp, cpp, d]
+        lang: [c, rust, csharp, cpp, d, lean]
         exclude:
           # For now csharp doesn't work on macos, so exclude it from testing.
           - os: macos-latest
             lang: csharp
+          # The Lean runtime build and its tooling are only set up on Linux.
+          - os: macos-latest
+            lang: lean
+          - os: windows-latest
+            lang: lean
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
@@ -126,6 +131,33 @@ jobs:
       with:
         compiler: ldc-1.42
       if: matrix.lang == 'd'
+
+    # Lean needs the host toolchain (to emit C), Binaryen (to convert the
+    # exception handling to the format Wasmtime accepts) and a wasm build of
+    # the Lean runtime, which is built by the vcpkg port and found by the test
+    # harness in `crates/lean/tests/vcpkg/vcpkg_installed`.
+    - name: Install Lean
+      run: |
+        curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+        echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      if: matrix.lang == 'lean'
+    - name: Install Binaryen
+      run: |
+        curl --retry 5 --retry-all-errors -L https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
+        echo "WASM_OPT=$RUNNER_TEMP/binaryen-version_134.a/bin/wasm-opt" >> $GITHUB_ENV
+      if: matrix.lang == 'lean'
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/vcpkg/archives
+        key: vcpkg-lean4-wasi-${{ hashFiles('crates/lean/tests/vcpkg/**', 'crates/lean/runtime/**') }}
+      if: matrix.lang == 'lean'
+    - name: Build the wasm Lean runtime
+      run: |
+        export VCPKG_ROOT="$VCPKG_INSTALLATION_ROOT"
+        "$VCPKG_ROOT/vcpkg" install --triplet wasm32-wasip2 \
+          --x-install-root=vcpkg_installed
+      working-directory: crates/lean/tests/vcpkg
+      if: matrix.lang == 'lean'
 
       # Hacky work-around for https://github.com/dotnet/runtime/issues/80619
     - run: dotnet new console -o /tmp/foo
@@ -206,6 +238,7 @@ jobs:
     - run: cargo build --no-default-features --features csharp
     - run: cargo build --no-default-features --features markdown
     - run: cargo build --no-default-features --features moonbit
+    - run: cargo build --no-default-features --features lean
 
     # Feature combos of the `wit-bindgen` crate
     - run: cargo build --target wasm32-wasip1 -p wit-bindgen --no-default-features
