@@ -2139,8 +2139,11 @@ impl InterfaceGenerator<'_> {
             | Type::F32
             | Type::F64
             | Type::Char => {}
-            // The handle is owned by the caller, like those of futures and streams.
-            Type::ErrorContext => {}
+            Type::ErrorContext => {
+                let snake = self.r#gen.world.to_snake_case();
+                self.src
+                    .c_helpers(&format!("{snake}_error_context_drop(*{expr});\n"));
+            }
         }
     }
 

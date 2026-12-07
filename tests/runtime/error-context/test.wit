@@ -2,8 +2,12 @@
 package my:test;
 
 interface i {
+  record context {
+    value: error-context,
+  }
+
   make: func(message: string) -> error-context;
-  message: func(e: error-context) -> string;
+  message: func(e: context) -> string;
 }
 
 world test {
