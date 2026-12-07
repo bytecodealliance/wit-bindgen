@@ -124,7 +124,6 @@ pub fn lean_type(ctx: &Ctx, ty: &Type) -> Result<String> {
         Type::Id(id) => {
             let def = &ctx.resolve.types[*id];
             if def.name.is_some() {
-                check_kind(&def.kind)?;
                 return Ok(type_path(ctx, *id));
             }
             kind_type(ctx, &def.kind)?
@@ -132,19 +131,9 @@ pub fn lean_type(ctx: &Ctx, ty: &Type) -> Result<String> {
     })
 }
 
-fn check_kind(kind: &TypeDefKind) -> Result<()> {
-    match kind {
-        TypeDefKind::FixedLengthList(..) => {
-            bail!("fixed-length lists are not supported by the Lean generator yet")
-        }
-        _ => Ok(()),
-    }
-}
-
 /// The structural Lean type for a type definition, used for anonymous types
 /// and for the right-hand side of aliases.
 fn kind_type(ctx: &Ctx, kind: &TypeDefKind) -> Result<String> {
-    check_kind(kind)?;
     Ok(match kind {
         TypeDefKind::Handle(Handle::Own(r) | Handle::Borrow(r)) => {
             let r = dealias(ctx.resolve, *r);
@@ -177,6 +166,9 @@ fn kind_type(ctx: &Ctx, kind: &TypeDefKind) -> Result<String> {
                 format!("({})", types.join(" × "))
             }
         },
+        TypeDefKind::FixedLengthList(t, n) => {
+            format!("(Vector {} {n})", lean_type(ctx, t)?)
+        }
         TypeDefKind::Map(k, v) => {
             format!("(Array ({} × {}))", lean_type(ctx, k)?, lean_type(ctx, v)?)
         }
@@ -212,7 +204,6 @@ fn emit_type(ctx: &Ctx, out: &mut String, id: TypeId) -> Result<()> {
     if def.name.is_none() {
         return Ok(());
     }
-    check_kind(&def.kind)?;
     let path = type_path(ctx, id);
     if matches!(
         kind_of(ctx.resolve, &Type::Id(id)),
@@ -351,6 +342,7 @@ fn emit_type(ctx: &Ctx, out: &mut String, id: TypeId) -> Result<()> {
         | TypeDefKind::Option(_)
         | TypeDefKind::Result(_)
         | TypeDefKind::Map(..)
+        | TypeDefKind::FixedLengthList(..)
         | TypeDefKind::Future(_)
         | TypeDefKind::Stream(_)
         | TypeDefKind::List(_) => {

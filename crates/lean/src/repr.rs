@@ -149,6 +149,7 @@ pub enum Kind<'a> {
     Option(&'a Type),
     Result(&'a Result_),
     List(&'a Type),
+    FixedList(&'a Type, u32),
     Map(&'a Type, &'a Type),
     /// An owned handle to the (dealiased) resource.
     Own(TypeId),
@@ -193,7 +194,7 @@ pub fn kind_of<'a>(resolve: &'a Resolve, ty: &Type) -> Kind<'a> {
             TypeDefKind::Future(_) => Kind::Future,
             TypeDefKind::Stream(_) => Kind::Stream,
             TypeDefKind::Map(k, v) => Kind::Map(k, v),
-            TypeDefKind::FixedLengthList(..) => Kind::Unsupported("fixed-length lists"),
+            TypeDefKind::FixedLengthList(t, n) => Kind::FixedList(t, *n),
             TypeDefKind::Unknown => unreachable!(),
         },
     }
@@ -237,9 +238,12 @@ pub fn repr_of(resolve: &Resolve, ty: &Type) -> Repr {
         Kind::U64 | Kind::S64 => Repr::U64,
         Kind::F32 => Repr::F32,
         Kind::F64 => Repr::F64,
-        Kind::String | Kind::Option(_) | Kind::Result(_) | Kind::List(_) | Kind::Map(..) => {
-            Repr::Obj
-        }
+        Kind::String
+        | Kind::Option(_)
+        | Kind::Result(_)
+        | Kind::List(_)
+        | Kind::FixedList(..)
+        | Kind::Map(..) => Repr::Obj,
         Kind::Future | Kind::Stream => Repr::U32,
         Kind::Unsupported(_) => Repr::Obj,
         Kind::Own(r) | Kind::Borrow(r) => {

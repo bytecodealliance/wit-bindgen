@@ -82,7 +82,7 @@ status count is always 0 and a reader dropped after a full read makes the write 
 `dropped`. Wasmtime traps on same-component bool/char payloads and on dropping a future
 writer that never wrote, so those are tested across components.
 
-Not yet supported (the generator reports an error): fixed-length lists and error-context.
+Fixed-length lists are `Vector T N` (`#v[1, 2, 3]`). Not yet supported (the generator reports an error): error-context.
 
 Building a wasm component additionally needs a wasm build of the Lean runtime,
 which no official toolchain provides yet. A spike showed that Lean 4.36's
@@ -93,7 +93,7 @@ I/O, libuv, processes and threads are unavailable there. The test harness
 port in [`tests/vcpkg`](tests/vcpkg/README.md), when it is installed,
 `WASI_SDK_PATH` is set and optionally `WASM_OPT` (Binaryen), and
 every synchronous runtime test under `tests/runtime` that has a C runner (accessors, demo,
-flavorful, lists, many-arguments, map, numbers, records, resource-borrow, strings and variants)
+fixed-length-lists, flavorful, lists, many-arguments, map, numbers, records, resource-borrow, strings and variants)
 has a Lean implementation (`test.lean`) and a Lean runner (`runner.lean`), and passes in all four
 runner/test pairings with C under Wasmtime (accessors need Wasmtime 51 or later). Of the async
 tests, `simple-stream`, `simple-stream-payload`, `pending-import`, `cancel-import`,
