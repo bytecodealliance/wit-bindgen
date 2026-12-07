@@ -1,0 +1,17 @@
+//@ error-context = true
+package my:test;
+
+interface i {
+  make: func(message: string) -> error-context;
+  message: func(e: error-context) -> string;
+}
+
+world test {
+  export i;
+}
+
+world runner {
+  import i;
+
+  export run: func();
+}

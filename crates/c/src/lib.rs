@@ -25,6 +25,7 @@ struct C {
     return_pointer_area_align: Alignment,
     names: Ns,
     needs_string: bool,
+    needs_error_context: bool,
     needs_union_int32_float: bool,
     needs_union_float_int32: bool,
     needs_union_int64_double: bool,
@@ -558,6 +559,45 @@ impl WorldGenerator for C {
             );
         }
 
+        if self.needs_error_context {
+            uwriteln!(
+                h_str,
+                "
+                typedef uint32_t {snake}_error_context_t;
+
+                // Creates an error-context with a debug message.
+                {snake}_error_context_t {snake}_error_context_new({snake}_string_t *message);
+                // Retrieves the debug message, which the caller must free.
+                void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret);
+                void {snake}_error_context_drop({snake}_error_context_t handle);"
+            );
+            uwriteln!(
+                c_str,
+                r#"
+// Error-context Helper Functions
+__attribute__((__import_module__("$root"), __import_name__("[error-context-new-utf8]")))
+extern uint32_t __error_context_new(uint8_t *ptr, size_t len);
+
+{snake}_error_context_t {snake}_error_context_new({snake}_string_t *message) {{
+    return __error_context_new((uint8_t *) message->ptr, message->len);
+}}
+
+__attribute__((__import_module__("$root"), __import_name__("[error-context-debug-message-utf8]")))
+extern void __error_context_debug_message(uint32_t handle, {snake}_string_t *ret);
+
+void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret) {{
+    __error_context_debug_message(handle, ret);
+}}
+
+__attribute__((__import_module__("$root"), __import_name__("[error-context-drop]")))
+extern void __error_context_drop(uint32_t handle);
+
+void {snake}_error_context_drop({snake}_error_context_t handle) {{
+    __error_context_drop(handle);
+}}"#
+            );
+        }
+
         if self.src.h_async.len() > 0 {
             uwriteln!(h_str, "\n// Async Helper Functions");
             h_str.push_str(&self.src.h_async);
@@ -685,7 +725,12 @@ impl C {
                 dst.push_str("string_t");
                 self.needs_string = true;
             }
-            Type::ErrorContext => dst.push_str("error_context"),
+            Type::ErrorContext => {
+                dst.push_str(&self.world.to_snake_case());
+                dst.push_str("_error_context_t");
+                self.needs_error_context = true;
+                self.needs_string = true;
+            }
             Type::Id(id) => {
                 if let Some(name) = self.type_names.get(id) {
                     dst.push_str(name);
@@ -1069,7 +1114,7 @@ pub fn push_ty_name(resolve: &Resolve, ty: &Type, src: &mut String) {
         Type::F32 => src.push_str("f32"),
         Type::F64 => src.push_str("f64"),
         Type::String => src.push_str("string"),
-        Type::ErrorContext => todo!(),
+        Type::ErrorContext => src.push_str("error_context"),
         Type::Id(id) => {
             let ty = &resolve.types[*id];
             if let Some(name) = &ty.name {
@@ -1305,7 +1350,6 @@ impl Return {
                 self.retptrs.push(*orig_ty);
                 return;
             }
-            Type::ErrorContext => todo!("return_single for error-context"),
             _ => {
                 self.scalar = Some(Scalar::Type(*orig_ty));
                 return;
@@ -2095,7 +2139,8 @@ impl InterfaceGenerator<'_> {
             | Type::F32
             | Type::F64
             | Type::Char => {}
-            Type::ErrorContext => todo!("error context free"),
+            // The handle is owned by the caller, like those of futures and streams.
+            Type::ErrorContext => {}
         }
     }
 
@@ -4145,6 +4190,12 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 };
             }
 
+            Instruction::ErrorContextLift { .. } => {
+                results.push(format!("((uint32_t) {})", operands[0]));
+            }
+            Instruction::ErrorContextLower { .. } => {
+                results.push(format!("((int32_t) {})", operands[0]));
+            }
             Instruction::FutureLift { .. } => {
                 results.push(format!("((uint32_t) {})", operands[0]));
             }
