@@ -186,6 +186,21 @@ jobs:
           --artifacts target/artifacts \
           --rust-wit-bindgen-path ./crates/guest-rust
 
+    # The threaded wasm32-wasip3 runtime, installed in its own root so that it
+    # doesn't replace the wasm32-wasip2 install.
+    - name: Run Lean threads test on wasm32-wasip3
+      run: |
+        export VCPKG_ROOT="$VCPKG_INSTALLATION_ROOT"
+        "$VCPKG_ROOT/vcpkg" install --triplet wasm32-wasip3 --x-install-root=/tmp/vcpkg_p3
+        cp -r /tmp/vcpkg_p3/wasm32-wasip3 vcpkg_installed/
+        printf '#!/bin/sh\nexec wasmtime -Wcomponent-model-async,component-model-threading -Sp3 "$@"\n' > /tmp/wasmtime-p3.sh
+        chmod +x /tmp/wasmtime-p3.sh
+        cd ../../..
+        cargo run test --languages lean --c-target wasm32-wasip3 --runner /tmp/wasmtime-p3.sh \
+          tests/runtime/lean-tasks crates/lean/tests/threads --artifacts target/artifacts-p3
+      working-directory: crates/lean/tests/vcpkg
+      if: matrix.lang == 'lean'
+
   test_unit:
     name: Crate Unit Tests
     runs-on: ubuntu-latest

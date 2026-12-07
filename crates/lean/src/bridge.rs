@@ -105,6 +105,7 @@ static void wl_init(void) {{
     out.push_str("\n// Conversions between C structures and Lean values\n");
     out.push_str(&b.defs);
     out.push_str(&async_);
+    out.push_str(&crate::threading::bridge(b.ctx));
     out.push_str("\n// Functions\n");
     out.push_str(&funcs);
     Ok(out)

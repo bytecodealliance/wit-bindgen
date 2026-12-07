@@ -88,7 +88,8 @@ Building a wasm component additionally needs a wasm build of the Lean runtime,
 which no official toolchain provides yet. A spike showed that Lean 4.36's
 runtime, `Init` and `Std` build with wasi-sdk (`wasm32-wasip2`, no Emscripten) after a
 small patch set, and a Lean-backed component export ran under Wasmtime; async
-I/O, libuv, processes and threads are unavailable there. The test harness
+I/O, libuv and processes are unavailable there, and threads are unavailable unless the
+opt-in `--c-target wasm32-wasip3` build (cooperative threads, see the vcpkg README) is used. The test harness
 (`crates/test/src/lean.rs`) builds components, using the runtime built by the vcpkg
 port in [`tests/vcpkg`](tests/vcpkg/README.md), when it is installed,
 `WASI_SDK_PATH` is set and optionally `WASM_OPT` (Binaryen), and

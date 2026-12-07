@@ -21,8 +21,12 @@ configure_file("${LEAN_SOURCE}/src/config.h.in" include/lean/config.h @ONLY)
 configure_file("${LEAN_SOURCE}/src/githash.h.in" include/githash.h @ONLY)
 
 set(STAGE 1)
-# Single threaded, without mimalloc.
+# Without mimalloc. Single threaded unless the target has threads (wasm32-wasip3).
 set(USE_MIMALLOC OFF)
+option(LEAN_WASI_THREADS "Build the runtime with threads" OFF)
+if(LEAN_WASI_THREADS)
+  add_compile_definitions(LEAN_MULTI_THREAD)
+endif()
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_CXX_STANDARD 20)
 include_directories("${CMAKE_BINARY_DIR}/include" "${LEAN_SOURCE}/src/include" "${LEAN_SOURCE}/src")
