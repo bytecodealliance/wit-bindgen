@@ -1,5 +1,8 @@
 #pragma once
+#ifndef WIT_BINDGEN_WIT_H_DEFINED
+#define WIT_BINDGEN_WIT_H_DEFINED
 
+#include <expected> // needs to precede optional
 #include <assert.h>
 #include <map>
 #include <optional>
@@ -12,12 +15,62 @@
 #include <string.h> // memcpy
 #include <stdlib.h> // free
 #include <new>
+#if __cplusplus >= 202002L
 #include <span>
+#endif
+#include <type_traits>
 #include <utility> // pair
 #include <vector>
+#ifdef __cpp_impl_coroutine
 #include <coroutine>
+#endif
 
 namespace wit {
+#if __cplusplus >= 202002L
+template <class T> using span=std::span<T>;
+#else
+/// Minimal replacement of std::span for C++17 (a view of contiguous elements),
+/// the C++17 bindings (`--async-api future`) use it where C++20 uses std::span
+template <class T> class span {
+  T *data_;
+  size_t size_;
+
+public:
+  using element_type = T;
+  using value_type = std::remove_cv_t<T>;
+  using size_type = size_t;
+  using pointer = T *;
+  using reference = T &;
+  using iterator = T *;
+
+  constexpr span() noexcept : data_(nullptr), size_(0) {}
+  constexpr span(T *ptr, size_t count) noexcept : data_(ptr), size_(count) {}
+  template <size_t N>
+  constexpr span(T (&arr)[N]) noexcept : data_(arr), size_(N) {}
+  template <class C, class = std::enable_if_t<std::is_convertible_v<
+                         std::remove_pointer_t<decltype(std::declval<C &>().data())> (*)[],
+                         T (*)[]>>>
+  constexpr span(C &c) : data_(c.data()), size_(c.size()) {}
+  template <class U, class = std::enable_if_t<std::is_convertible_v<U (*)[], T (*)[]>>>
+  constexpr span(span<U> const &o) noexcept : data_(o.data()), size_(o.size()) {}
+
+  constexpr T *data() const noexcept { return data_; }
+  constexpr size_t size() const noexcept { return size_; }
+  constexpr bool empty() const noexcept { return size_ == 0; }
+  constexpr T *begin() const noexcept { return data_; }
+  constexpr T *end() const noexcept { return data_ + size_; }
+  constexpr T &operator[](size_t n) const { return data_[n]; }
+  constexpr T &front() const { return data_[0]; }
+  constexpr T &back() const { return data_[size_ - 1]; }
+};
+#endif
+/// std::bit_cast (C++20) for all language versions
+template <class To, class From> To bit_cast(From const &from) noexcept {
+  static_assert(sizeof(To) == sizeof(From), "size mismatch");
+  To to;
+  memcpy(static_cast<void *>(&to), static_cast<void const *>(&from), sizeof(To));
+  return to;
+}
 /// @brief Helper class to map between IDs and resources
 /// @tparam R Type of the Resource
 template <class R> class ResourceTable {
@@ -162,9 +215,9 @@ public:
   T* leak() { T*result = data_; data_ = nullptr; return result; }
   // typically called by post
   static void drop_raw(void *ptr) { if (ptr!=empty_ptr()) free(ptr); }
-  std::span<T> get_view() const { return std::span<T>(data_, length); }
-  std::span<const T> get_const_view() const { return std::span<const T>(data_, length); }
-  template <class U> static vector<T> from_view(std::span<U> const& a) {
+  wit::span<T> get_view() const { return wit::span<T>(data_, length); }
+  wit::span<const T> get_const_view() const { return wit::span<const T>(data_, length); }
+  template <class U> static vector<T> from_view(wit::span<U> const& a) {
     auto result = vector<T>::allocate(a.size());
     for (uint32_t i=0;i<a.size();++i) {
       new ((void*)(result.data_+i)) T(a[i]);
@@ -366,6 +419,8 @@ enum WaitableState : uint32_t {
 
 inline constexpr uint32_t WAITABLE_STATUS_BLOCKED = 0xffffffffU;
 
+// async support needs C++20 coroutines
+#ifdef __cpp_impl_coroutine
 namespace detail {
 
 #ifdef __wasm__
@@ -438,6 +493,170 @@ inline void *&wit_async_tls_slot() {
 }
 inline void *wit_async_context_get() { return wit_async_tls_slot(); }
 inline void wit_async_context_set(void *val) { wit_async_tls_slot() = val; }
+#endif
+
+#ifdef WIT_SYMMETRIC
+// Access to the symmetric executor (see crates/symmetric_executor/wit). The
+// symbols are declared here directly, as the generated bindings of the
+// executor include this header.
+#define WIT_SYM_EXE(x) symmetricX3AruntimeX2Fsymmetric_executorX400X2E6X2E0X00##x
+extern "C" uint8_t *WIT_SYM_EXE(X5BconstructorX5Devent_generator)();
+extern "C" uint8_t *WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Esubscribe)(uint8_t *);
+extern "C" void WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Eactivate)(uint8_t *);
+extern "C" void WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Elink_cancel)(uint8_t *, uint8_t *);
+extern "C" void WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Eactivate_cancelled)(uint8_t *);
+extern "C" uint8_t *WIT_SYM_EXE(X5BmethodX5Devent_subscriptionX2Edup)(uint8_t *);
+extern "C" int32_t WIT_SYM_EXE(cancel_task)(uint8_t *);
+extern "C" void WIT_SYM_EXE(X5Bresource_dropX5Devent_generator)(uint8_t *);
+extern "C" void WIT_SYM_EXE(X5Bresource_dropX5Devent_subscription)(uint8_t *);
+extern "C" void WIT_SYM_EXE(X5Bresource_dropX5Dcallback_registration)(uint8_t *);
+extern "C" void WIT_SYM_EXE(X5BstaticX5Dcallback_registrationX2Ecancel)(uint8_t *, uint8_t *);
+extern "C" uint8_t *WIT_SYM_EXE(register)(uint8_t *, uint8_t *, uint8_t *);
+extern "C" void WIT_SYM_EXE(block_on)(uint8_t *);
+
+/// Register `callback(data)` to be called once `event` (consumed) triggers.
+/// The callback can be called immediately if the event is active already.
+/// Returns the registration (see `sym_unregister`).
+inline uint8_t *sym_register_keep(uint8_t *event, uint8_t (*callback)(void *),
+                                  void *data) {
+  return WIT_SYM_EXE(register)(event, reinterpret_cast<uint8_t *>(callback),
+                               reinterpret_cast<uint8_t *>(data));
+}
+
+/// `sym_register_keep` for registrations which are never cancelled
+inline void sym_register(uint8_t *event, uint8_t (*callback)(void *),
+                         void *data) {
+  uint8_t *reg = sym_register_keep(event, callback, data);
+  if (reg) {
+    WIT_SYM_EXE(X5Bresource_dropX5Dcallback_registration)(reg);
+  }
+}
+
+/// Cancel a registration (`callback-registration.cancel`), consumes it. True
+/// if the callback was not called and won't be (the caller owns its data),
+/// false if it returned ready already or is running on this thread right now.
+inline bool sym_unregister(uint8_t *registration) {
+  alignas(void *) uint8_t ret[2 * sizeof(void *)];
+  WIT_SYM_EXE(X5BstaticX5Dcallback_registrationX2Ecancel)(registration, ret);
+  return ret[0] != 0;
+}
+
+/// Wait for a subscription returned by an async call of the symmetric ABI
+/// (null means that the call has completed already).
+///
+/// The callback of the executor refers to a heap allocated state, destroying
+/// the coroutine while it still waits unregisters the callback.
+struct EventAwaiter {
+  struct State {
+    std::coroutine_handle<> handle = nullptr;
+    bool registering = false;
+    bool fired = false;
+  };
+
+  uint8_t *event;
+  State *state = nullptr;
+  // while waiting
+  uint8_t *registration = nullptr;
+
+  explicit EventAwaiter(void *e) : event(static_cast<uint8_t *>(e)) {}
+  EventAwaiter(const EventAwaiter &) = delete;
+  EventAwaiter &operator=(const EventAwaiter &) = delete;
+  ~EventAwaiter() {
+    if (state) {
+      // abandoned while waiting, otherwise the callback ran (it deletes the
+      // state and resumes the coroutine, which ends the wait)
+      if (sym_unregister(registration)) {
+        delete state;
+      }
+    }
+  }
+
+  bool await_ready() const noexcept { return event == nullptr; }
+  bool await_suspend(std::coroutine_handle<> h) noexcept {
+    state = new State;
+    state->handle = h;
+    state->registering = true;
+    registration = sym_register_keep(event, &EventAwaiter::on_event, state);
+    state->registering = false;
+    // the executor calls back immediately for events which are active
+    if (state->fired) {
+      WIT_SYM_EXE(X5Bresource_dropX5Dcallback_registration)(registration);
+      registration = nullptr;
+      delete state;
+      state = nullptr;
+      return false;
+    }
+    return true;
+  }
+  void await_resume() noexcept {
+    state = nullptr;
+    // the callback returned ready (it resumes the coroutine)
+    if (registration) {
+      WIT_SYM_EXE(X5Bresource_dropX5Dcallback_registration)(registration);
+      registration = nullptr;
+    }
+  }
+
+  static uint8_t on_event(void *data) {
+    auto *s = static_cast<State *>(data);
+    if (s->registering) {
+      s->fired = true;
+    } else {
+      auto handle = s->handle;
+      delete s;
+      handle.resume();
+    }
+    return 1; // CallbackState::ready
+  }
+};
+
+/// Wait for the completion of a call of an async import. Destroying the
+/// awaiting coroutine (e.g. the `wit::Task` of the import) while the call is
+/// still in progress cancels the call (`cancel-task`), which returns once the
+/// callee no longer accesses the arguments and the results.
+struct ImportAwaiter : EventAwaiter {
+  // a copy of the subscription to cancel the call with
+  uint8_t *task = nullptr;
+
+  explicit ImportAwaiter(void *e) : EventAwaiter(e) {
+    if (event) {
+      task = WIT_SYM_EXE(X5BmethodX5Devent_subscriptionX2Edup)(event);
+    }
+  }
+  ~ImportAwaiter() {
+    if (!task) {
+      return;
+    }
+    if (state) {
+      // still waiting: the callback must not resume us (it might run during
+      // the cancellation)
+      if (sym_unregister(registration)) {
+        delete state;
+      }
+      state = nullptr;
+      registration = nullptr;
+      WIT_SYM_EXE(cancel_task)(task);
+    } else {
+      WIT_SYM_EXE(X5Bresource_dropX5Devent_subscription)(task);
+    }
+  }
+};
+
+/// A coroutine which nobody waits for, it destroys itself when done.
+struct Detached {
+  struct promise_type {
+    Detached get_return_object() { return {}; }
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {
+      assert(false && "unhandled exception in wit::Task");
+    }
+  };
+};
+
+/// Per call state of an async export, see `start_task_symmetric`.
+struct ExportTask;
 #endif
 
 struct WaitableEntry {
@@ -770,6 +989,41 @@ struct WaitableAwaiter {
   }
 };
 
+#ifdef WIT_SYMMETRIC
+// Let the executor run other callbacks before continuing.
+struct YieldAwaiter {
+  uint8_t *generator = nullptr;
+  EventAwaiter *awaiter = nullptr;
+
+  YieldAwaiter() = default;
+  YieldAwaiter(const YieldAwaiter &) = delete;
+  YieldAwaiter &operator=(const YieldAwaiter &) = delete;
+  ~YieldAwaiter() {
+    delete awaiter;
+    if (generator) {
+      WIT_SYM_EXE(X5Bresource_dropX5Devent_generator)(generator);
+    }
+  }
+
+  bool await_ready() const noexcept { return false; }
+  bool await_suspend(std::coroutine_handle<> h) noexcept {
+    generator = WIT_SYM_EXE(X5BconstructorX5Devent_generator)();
+    uint8_t *event = WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Esubscribe)(generator);
+    awaiter = new EventAwaiter(event);
+    // not active yet, so this registers the callback without running it
+    bool suspend = awaiter->await_suspend(h);
+    if (suspend) {
+      WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Eactivate)(generator);
+    }
+    return suspend;
+  }
+  void await_resume() noexcept {
+    if (awaiter) {
+      awaiter->await_resume();
+    }
+  }
+};
+#else
 struct YieldAwaiter {
   AsyncTaskContext *ctx = nullptr;
   std::coroutine_handle<> handle = nullptr;
@@ -797,6 +1051,28 @@ struct YieldAwaiter {
     pending = false;
   }
 };
+
+#endif // WIT_SYMMETRIC
+
+#ifdef WIT_SYMMETRIC
+/// Let the executor run until `task` has finished.
+template <class TaskT> inline void block_on_task(TaskT &task) {
+  uint8_t *generator = WIT_SYM_EXE(X5BconstructorX5Devent_generator)();
+  uint8_t *event = WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Esubscribe)(generator);
+  bool done = false;
+  [](TaskT &t, uint8_t *gen, bool *finished) -> Detached {
+    co_await t;
+    *finished = true;
+    WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Eactivate)(gen);
+  }(task, generator, &done);
+  if (done) {
+    WIT_SYM_EXE(X5Bresource_dropX5Devent_subscription)(event);
+  } else {
+    WIT_SYM_EXE(block_on)(event);
+  }
+  WIT_SYM_EXE(X5Bresource_dropX5Devent_generator)(generator);
+}
+#endif
 
 inline void drive_task_synchronously(std::coroutine_handle<> handle) {
   if (!handle || handle.done()) {
@@ -906,7 +1182,11 @@ public:
 
   void wait() {
     if (handle && !handle.done()) {
+#ifdef WIT_SYMMETRIC
+      detail::block_on_task(*this);
+#else
       detail::drive_task_synchronously(handle);
+#endif
     }
   }
 
@@ -987,7 +1267,11 @@ public:
 
   void wait() {
     if (handle && !handle.done()) {
+#ifdef WIT_SYMMETRIC
+      detail::block_on_task(*this);
+#else
       detail::drive_task_synchronously(handle);
+#endif
     }
   }
 
@@ -1002,7 +1286,12 @@ public:
 
 inline void spawn(Task<void> task) {
   if (!task.done()) {
+#ifdef WIT_SYMMETRIC
+    // continues from executor callbacks, the wrapper cleans up when done
+    [](Task<void> t) -> detail::Detached { co_await t; }(std::move(task));
+#else
     detail::ensure_current_context()->spawned_handles.push_back(task.release());
+#endif
   }
 }
 
@@ -1014,6 +1303,83 @@ inline void spawn(F &&func) {
 }
 
 namespace detail {
+
+#ifdef WIT_SYMMETRIC
+/// State of a call of an async export using the symmetric ABI
+struct ExportTask {
+  Task<void> task;
+  uint8_t *generator = nullptr;
+  // activated by the caller to cancel the task (`link-cancel`)
+  uint8_t *cancel_generator = nullptr;
+  // the registration on the cancel event, unregistered by `cleanup`
+  uint8_t *cancel_registration = nullptr;
+  // still in the initial call (the caller doesn't need to wait if we are done)
+  bool initial_call = true;
+  // the results have been written or the task was cancelled
+  bool finished = false;
+
+  /// The results have been written to the caller's buffer
+  void complete() {
+    finished = true;
+    if (!initial_call) {
+      WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Eactivate)(generator);
+    }
+  }
+
+  static uint8_t cleanup(void *data) {
+    auto *self = static_cast<ExportTask *>(data);
+    // the coroutine is suspended at its end by now (or was destroyed), nobody
+    // can cancel any more (`on_cancel` ran already if it did)
+    sym_unregister(self->cancel_registration);
+    WIT_SYM_EXE(X5Bresource_dropX5Devent_generator)(self->cancel_generator);
+    WIT_SYM_EXE(X5Bresource_dropX5Devent_generator)(self->generator);
+    delete self;
+    return 1; // CallbackState::ready
+  }
+
+  /// The caller cancelled the task
+  static uint8_t on_cancel(void *data) {
+    auto *self = static_cast<ExportTask *>(data);
+    if (!self->finished) {
+      self->finished = true;
+      // destroying the coroutine frame destroys the arguments (and cancels
+      // the calls it waits for)
+      self->task = Task<void>();
+      WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Eactivate_cancelled)(self->generator);
+    }
+    return 1; // CallbackState::ready
+  }
+};
+
+/// Start an async export, `make_task` is called with the `ExportTask` to
+/// report completion to (`ExportTask::complete`) and returns the coroutine.
+/// Returns null if the call has completed, otherwise the event subscription
+/// which triggers when the coroutine completes (and has written the results).
+template <typename F> inline uint8_t *start_task_symmetric(F &&make_task) {
+  auto *state = new ExportTask;
+  state->task = make_task(state);
+  if (state->task.done()) {
+    delete state;
+    return nullptr;
+  }
+  state->initial_call = false;
+  state->generator = WIT_SYM_EXE(X5BconstructorX5Devent_generator)();
+  state->cancel_generator = WIT_SYM_EXE(X5BconstructorX5Devent_generator)();
+  WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Elink_cancel)(state->generator,
+                                                         state->cancel_generator);
+  uint8_t *result = WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Esubscribe)(state->generator);
+  uint8_t *cleanup_event = WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Esubscribe)(state->generator);
+  // the caller can cancel the task
+  uint8_t *cancel_event =
+      WIT_SYM_EXE(X5BmethodX5Devent_generatorX2Esubscribe)(state->cancel_generator);
+  state->cancel_registration =
+      sym_register_keep(cancel_event, &ExportTask::on_cancel, state);
+  // free the state after the completion has been signalled, registering runs
+  // the executor, so the coroutine can complete (and the state be gone) here
+  sym_register(cleanup_event, &ExportTask::cleanup, state);
+  return result;
+}
+#endif
 
 template <typename F>
 inline int32_t start_task(F &&make_task) {
@@ -1076,6 +1442,7 @@ struct FutureVtable {
   void (*lower)(T value, uint8_t *dst);
   void (*dealloc_lists)(uint8_t *dst);
   T (*lift)(uint8_t *src);
+#ifndef WIT_SYMMETRIC // the symmetric ABI only needs the representation
   uint32_t (*start_write)(uint32_t future, const uint8_t *val);
   uint32_t (*start_read)(uint32_t future, uint8_t *val);
   uint32_t (*cancel_write)(uint32_t future);
@@ -1083,6 +1450,7 @@ struct FutureVtable {
   void (*drop_writable)(uint32_t future);
   void (*drop_readable)(uint32_t future);
   uint64_t (*new_future)();
+#endif
 };
 
 template <>
@@ -1092,6 +1460,7 @@ struct FutureVtable<void> {
   void (*lower)(uint8_t *dst);
   void (*dealloc_lists)(uint8_t *dst);
   void (*lift)(uint8_t *src);
+#ifndef WIT_SYMMETRIC // the symmetric ABI only needs the representation
   uint32_t (*start_write)(uint32_t future, const uint8_t *val);
   uint32_t (*start_read)(uint32_t future, uint8_t *val);
   uint32_t (*cancel_write)(uint32_t future);
@@ -1099,6 +1468,7 @@ struct FutureVtable<void> {
   void (*drop_writable)(uint32_t future);
   void (*drop_readable)(uint32_t future);
   uint64_t (*new_future)();
+#endif
 };
 
 template <typename T>
@@ -1108,6 +1478,7 @@ struct StreamVtable {
   void (*lower)(T value, uint8_t *dst);
   void (*dealloc_lists)(uint8_t *dst);
   T (*lift)(uint8_t *src);
+#ifndef WIT_SYMMETRIC // the symmetric ABI only needs the representation
   uint32_t (*start_write)(uint32_t stream, const uint8_t *val, size_t amt);
   uint32_t (*start_read)(uint32_t stream, uint8_t *val, size_t amt);
   uint32_t (*cancel_write)(uint32_t stream);
@@ -1115,6 +1486,7 @@ struct StreamVtable {
   void (*drop_writable)(uint32_t stream);
   void (*drop_readable)(uint32_t stream);
   uint64_t (*new_stream)();
+#endif
 };
 
 template <>
@@ -1124,6 +1496,7 @@ struct StreamVtable<void> {
   void (*lower)(uint8_t *dst);
   void (*dealloc_lists)(uint8_t *dst);
   void (*lift)(uint8_t *src);
+#ifndef WIT_SYMMETRIC // the symmetric ABI only needs the representation
   uint32_t (*start_write)(uint32_t stream, const uint8_t *val, size_t amt);
   uint32_t (*start_read)(uint32_t stream, uint8_t *val, size_t amt);
   uint32_t (*cancel_write)(uint32_t stream);
@@ -1131,6 +1504,7 @@ struct StreamVtable<void> {
   void (*drop_writable)(uint32_t stream);
   void (*drop_readable)(uint32_t stream);
   uint64_t (*new_stream)();
+#endif
 };
 
 template <typename T>
@@ -1145,6 +1519,451 @@ const StreamVtable<void> *get_stream_vtable<void>();
 
 } // namespace detail
 
+#ifdef WIT_SYMMETRIC
+namespace detail {
+// The symmetric stream runtime (see crates/symmetric_executor/wit/stream.wit),
+// accessed with plain pointers like the executor above.
+#define WIT_SYM_STR(x) symmetricX3AruntimeX2Fsymmetric_streamX400X2E6X2E0X00##x
+extern "C" void WIT_SYM_STR(X5Bresource_dropX5Dbuffer)(uint8_t *);
+extern "C" uint8_t *WIT_SYM_STR(X5BconstructorX5Dbuffer)(uint8_t *, int64_t, int64_t);
+extern "C" uint8_t *WIT_SYM_STR(X5BmethodX5DbufferX2Eget_address)(uint8_t *);
+extern "C" int64_t WIT_SYM_STR(X5BmethodX5DbufferX2Eget_size)(uint8_t *);
+extern "C" void WIT_SYM_STR(X5BmethodX5DbufferX2Eset_size)(uint8_t *, int64_t);
+extern "C" int64_t WIT_SYM_STR(X5BmethodX5DbufferX2Ecapacity)(uint8_t *);
+extern "C" void WIT_SYM_STR(X5Bresource_dropX5Dstream_obj)(uint8_t *);
+extern "C" uint8_t *WIT_SYM_STR(X5BconstructorX5Dstream_obj)();
+extern "C" uint8_t *WIT_SYM_STR(X5BmethodX5Dstream_objX2Eclone)(uint8_t *, int32_t);
+extern "C" void WIT_SYM_STR(X5BmethodX5Dstream_objX2Estart_reading)(uint8_t *, uint8_t *, uint8_t *);
+extern "C" uint8_t *WIT_SYM_STR(X5BmethodX5Dstream_objX2Eread_ready_subscribe)(uint8_t *);
+extern "C" void WIT_SYM_STR(X5BmethodX5Dstream_objX2Eread_result)(uint8_t *, uint8_t *);
+extern "C" void WIT_SYM_STR(X5BmethodX5Dstream_objX2Ecancel_read)(uint8_t *, uint8_t *);
+extern "C" uint8_t *WIT_SYM_STR(X5BmethodX5Dstream_objX2Ewrite_ready_subscribe)(uint8_t *);
+extern "C" void WIT_SYM_STR(X5BmethodX5Dstream_objX2Eoffer_write)(uint8_t *, uint8_t *, uint8_t *);
+extern "C" void WIT_SYM_STR(X5BmethodX5Dstream_objX2Ecancel_write)(uint8_t *, uint8_t *);
+extern "C" void WIT_SYM_STR(X5BmethodX5Dstream_objX2Ewrite_result)(uint8_t *, uint8_t *);
+extern "C" void WIT_SYM_EXE(X5BmethodX5Devent_subscriptionX2Ereset)(uint8_t *);
+
+/// Elements without a payload use this as their (unused) memory
+inline uint8_t sym_no_payload[8];
+
+/// The ownership of a stream object, the reader and writer are different
+/// objects (`clone`) sharing the state.
+inline void sym_stream_drop(uint8_t *stream) {
+  WIT_SYM_STR(X5Bresource_dropX5Dstream_obj)(stream);
+}
+
+inline uint8_t *sym_buffer_new(void *addr, size_t capacity, size_t element_size) {
+  return WIT_SYM_STR(X5BconstructorX5Dbuffer)(static_cast<uint8_t *>(addr),
+                                              static_cast<int64_t>(capacity),
+                                              static_cast<int64_t>(element_size));
+}
+inline uint8_t *sym_buffer_address(uint8_t *buf) {
+  return WIT_SYM_STR(X5BmethodX5DbufferX2Eget_address)(buf);
+}
+inline size_t sym_buffer_size(uint8_t *buf) {
+  return static_cast<size_t>(WIT_SYM_STR(X5BmethodX5DbufferX2Eget_size)(buf));
+}
+inline size_t sym_buffer_capacity(uint8_t *buf) {
+  return static_cast<size_t>(WIT_SYM_STR(X5BmethodX5DbufferX2Ecapacity)(buf));
+}
+inline void sym_buffer_set_size(uint8_t *buf, size_t size) {
+  WIT_SYM_STR(X5BmethodX5DbufferX2Eset_size)(buf, static_cast<int64_t>(size));
+}
+inline void sym_buffer_drop(uint8_t *buf) {
+  WIT_SYM_STR(X5Bresource_dropX5Dbuffer)(buf);
+}
+
+enum class SymState { Ok, Eof, Pending };
+struct SymResult {
+  SymState state;
+  uint8_t *buffer;
+};
+
+/// The data the writer has handed over
+inline SymResult sym_read_result(uint8_t *stream) {
+  alignas(void *) uint8_t ret[2 * sizeof(void *)];
+  WIT_SYM_STR(X5BmethodX5Dstream_objX2Eread_result)(stream, ret);
+  if (ret[0] == 0) {
+    return {SymState::Ok, *reinterpret_cast<uint8_t **>(ret + sizeof(void *))};
+  }
+  return {ret[sizeof(void *)] == 0 ? SymState::Eof : SymState::Pending,
+          nullptr};
+}
+
+/// The completed write, `Ok` has the buffer (the size is the number of
+/// elements the reader took)
+inline SymResult sym_write_result(uint8_t *stream) {
+  alignas(void *) uint8_t ret[2 * sizeof(void *)];
+  WIT_SYM_STR(X5BmethodX5Dstream_objX2Ewrite_result)(stream, ret);
+  if (ret[0] == 0) {
+    return {SymState::Ok, *reinterpret_cast<uint8_t **>(ret + sizeof(void *))};
+  }
+  return {ret[sizeof(void *)] == 0 ? SymState::Eof : SymState::Pending,
+          nullptr};
+}
+
+/// The buffer of the read in flight (with the number of elements read so far)
+inline uint8_t *sym_cancel_read(uint8_t *stream) {
+  alignas(void *) uint8_t ret[2 * sizeof(void *)];
+  WIT_SYM_STR(X5BmethodX5Dstream_objX2Ecancel_read)(stream, ret);
+  return ret[0] == 0 ? nullptr
+                     : *reinterpret_cast<uint8_t **>(ret + sizeof(void *));
+}
+
+/// The buffer of the write in flight (with the number of elements taken so far)
+inline uint8_t *sym_cancel_write(uint8_t *stream) {
+  alignas(void *) uint8_t ret[2 * sizeof(void *)];
+  WIT_SYM_STR(X5BmethodX5Dstream_objX2Ecancel_write)(stream, ret);
+  return ret[0] == 0 ? nullptr
+                     : *reinterpret_cast<uint8_t **>(ret + sizeof(void *));
+}
+
+/// Returns null if the buffer was accepted, otherwise it is handed back
+inline uint8_t *sym_start_reading(uint8_t *stream, uint8_t *buffer) {
+  alignas(void *) uint8_t ret[2 * sizeof(void *)];
+  WIT_SYM_STR(X5BmethodX5Dstream_objX2Estart_reading)(stream, buffer, ret);
+  return ret[0] == 0 ? nullptr
+                     : *reinterpret_cast<uint8_t **>(ret + sizeof(void *));
+}
+
+/// Returns null if the buffer was accepted, otherwise it is handed back
+inline uint8_t *sym_offer_write(uint8_t *stream, uint8_t *buffer) {
+  alignas(void *) uint8_t ret[2 * sizeof(void *)];
+  WIT_SYM_STR(X5BmethodX5Dstream_objX2Eoffer_write)(stream, buffer, ret);
+  return ret[0] == 0 ? nullptr
+                     : *reinterpret_cast<uint8_t **>(ret + sizeof(void *));
+}
+
+/// A subscription which only reports what happens from now on
+inline uint8_t *sym_subscription_new(uint8_t *event) {
+  WIT_SYM_EXE(X5BmethodX5Devent_subscriptionX2Ereset)(event);
+  return event;
+}
+inline void sym_subscription_drop(uint8_t *event) {
+  WIT_SYM_EXE(X5Bresource_dropX5Devent_subscription)(event);
+}
+
+/// Memory for the elements a reader is waiting for. It is lent to the stream
+/// while `offered`, if the reader gives up (the coroutine is destroyed) the
+/// read is cancelled before the memory is freed.
+struct SymReadBuffer {
+  uint8_t *stream;
+  uint8_t *ptr;
+  bool owned;
+  bool offered = false;
+  size_t element_size;
+  SymReadBuffer(uint8_t *stream, size_t bytes, size_t element_size)
+      : stream(stream),
+        ptr(bytes > 0 ? static_cast<uint8_t *>(malloc(bytes)) : sym_no_payload),
+        owned(bytes > 0), element_size(element_size) {}
+  SymReadBuffer(const SymReadBuffer &) = delete;
+  SymReadBuffer &operator=(const SymReadBuffer &) = delete;
+  ~SymReadBuffer() {
+    if (offered) {
+      uint8_t *buffer = sym_cancel_read(stream);
+      if (buffer) {
+        sym_buffer_drop(buffer);
+      }
+    }
+    if (owned) {
+      free(ptr);
+    }
+  }
+};
+
+struct SymRead {
+  size_t count; // zero: the writer is gone
+  uint8_t *data;
+};
+
+/// Offer `buf` for up to `max` elements and wait until a writer provided
+/// (some of) them. If a writer is waiting already this completes without
+/// suspending.
+inline Task<SymRead> sym_read(uint8_t *stream, SymReadBuffer &buf, size_t max) {
+  for (;;) {
+    if (!buf.offered) {
+      uint8_t *rejected = sym_start_reading(
+          stream, sym_buffer_new(buf.ptr, max, buf.element_size));
+      if (rejected) {
+        // the stream has only one reader operation at a time
+        sym_buffer_drop(rejected);
+        abort();
+      }
+      buf.offered = true;
+    }
+    uint8_t *event = sym_subscription_new(
+        WIT_SYM_STR(X5BmethodX5Dstream_objX2Eread_ready_subscribe)(stream));
+    SymResult r = sym_read_result(stream);
+    if (r.state == SymState::Ok) {
+      sym_subscription_drop(event);
+      buf.offered = false;
+      size_t count = sym_buffer_size(r.buffer);
+      sym_buffer_drop(r.buffer);
+      co_return SymRead{count, buf.ptr};
+    }
+    if (r.state == SymState::Eof) {
+      // the offer is withdrawn
+      sym_subscription_drop(event);
+      buf.offered = false;
+      co_return SymRead{0, nullptr};
+    }
+    co_await EventAwaiter(event);
+  }
+}
+
+/// Lowered elements which are offered to a reader. The elements the reader
+/// took belong to it, `done` counts them. The rest is lifted (and dropped)
+/// when the write ends, a write in flight is cancelled first.
+struct SymLowered {
+  uint8_t *stream;
+  uint8_t *mem;
+  bool owned;
+  bool offered = false;
+  size_t count;
+  size_t done = 0;
+  size_t element_size;
+  void (*discard)(uint8_t *element); // lifts an element and drops it
+  SymLowered(uint8_t *stream, size_t count, size_t element_size,
+             void (*discard)(uint8_t *))
+      : stream(stream),
+        mem(element_size * count > 0
+                ? static_cast<uint8_t *>(malloc(element_size * count))
+                : sym_no_payload),
+        owned(element_size * count > 0), count(count),
+        element_size(element_size), discard(discard) {}
+  SymLowered(const SymLowered &) = delete;
+  SymLowered &operator=(const SymLowered &) = delete;
+  ~SymLowered() {
+    if (offered) {
+      uint8_t *buffer = sym_cancel_write(stream);
+      if (buffer) {
+        done += sym_buffer_size(buffer);
+        sym_buffer_drop(buffer);
+      }
+    }
+    if (discard) {
+      for (; done < count; ++done) {
+        discard(mem + done * element_size);
+      }
+    }
+    if (owned) {
+      free(mem);
+    }
+  }
+};
+
+/// The (lifted) element behind a lowered one is dropped
+template <typename T> inline void sym_discard_future(uint8_t *element) {
+  if constexpr (std::is_void_v<T>) {
+    (void)element;
+  } else {
+    (void)get_future_vtable<T>()->lift(element);
+  }
+}
+template <typename T> inline void sym_discard_stream(uint8_t *element) {
+  if constexpr (std::is_void_v<T>) {
+    (void)element;
+  } else {
+    (void)get_stream_vtable<T>()->lift(element);
+  }
+}
+
+/// Offer the elements not yet taken and wait until a reader took all of
+/// them (`done` is increased; the runtime keeps the offset when the reader
+/// takes only some, the write stays pending). If a reader is waiting already
+/// and takes everything this completes without suspending. When the readers
+/// go away `done` is the number of elements they took before and the result is
+/// false (the elements not taken are the writer's).
+inline Task<bool> sym_write(uint8_t *stream, SymLowered &data) {
+  for (;;) {
+    if (!data.offered) {
+      uint8_t *buffer = sym_buffer_new(data.mem + data.done * data.element_size,
+                                       data.count - data.done, data.element_size);
+      sym_buffer_set_size(buffer, data.count - data.done);
+      uint8_t *rejected = sym_offer_write(stream, buffer);
+      if (rejected) {
+        // the stream has only one writer operation at a time
+        sym_buffer_drop(rejected);
+        abort();
+      }
+      data.offered = true;
+    }
+    uint8_t *event = sym_subscription_new(
+        WIT_SYM_STR(X5BmethodX5Dstream_objX2Ewrite_ready_subscribe)(stream));
+    SymResult r = sym_write_result(stream);
+    if (r.state == SymState::Ok) {
+      sym_subscription_drop(event);
+      data.offered = false;
+      size_t n = sym_buffer_size(r.buffer);
+      sym_buffer_drop(r.buffer);
+      data.done += n;
+      // fewer than offered means that the readers are gone
+      co_return data.done == data.count;
+    }
+    if (r.state == SymState::Eof) {
+      // the offer is withdrawn
+      sym_subscription_drop(event);
+      data.offered = false;
+      co_return false;
+    }
+    co_await EventAwaiter(event);
+  }
+}
+} // namespace detail
+
+template <typename T = void>
+class FutureReader {
+public:
+  uint8_t *handle = nullptr;
+  FutureReader() = default;
+  explicit FutureReader(uint8_t *h) : handle(h) {}
+  FutureReader(FutureReader &&other) noexcept : handle(other.handle) {
+    other.handle = nullptr;
+  }
+  FutureReader &operator=(FutureReader &&other) noexcept {
+    if (this != &other) {
+      if (handle) {
+        detail::sym_stream_drop(handle);
+      }
+      handle = other.handle;
+      other.handle = nullptr;
+    }
+    return *this;
+  }
+  ~FutureReader() {
+    if (handle) {
+      detail::sym_stream_drop(handle);
+      handle = nullptr;
+    }
+  }
+  FutureReader(const FutureReader &) = delete;
+  FutureReader &operator=(const FutureReader &) = delete;
+
+  uint8_t *get_handle() const { return handle; }
+  uint8_t *into_handle() {
+    uint8_t *h = handle;
+    handle = nullptr;
+    return h;
+  }
+
+  Task<T> read() {
+    assert(handle);
+    FutureReader<T> self(into_handle());
+    const auto *vt = detail::get_future_vtable<T>();
+    detail::SymReadBuffer buf(self.handle, vt->size, vt->size);
+    detail::SymRead res = co_await detail::sym_read(self.handle, buf, 1);
+    // the writer has to provide a value
+    if (res.count == 0) {
+      abort();
+    }
+    if constexpr (std::is_void_v<T>) {
+      co_return;
+    } else {
+      co_return vt->lift(res.data);
+    }
+  }
+
+  Task<T> operator co_await() { return read(); }
+};
+
+template <typename T = void>
+class FutureWriter {
+public:
+  uint8_t *handle = nullptr;
+  FutureWriter() = default;
+  explicit FutureWriter(uint8_t *h) : handle(h) {}
+  FutureWriter(FutureWriter &&other) noexcept : handle(other.handle) {
+    other.handle = nullptr;
+  }
+  FutureWriter &operator=(FutureWriter &&other) noexcept {
+    if (this != &other) {
+      if (handle) {
+        detail::sym_stream_drop(handle);
+      }
+      handle = other.handle;
+      other.handle = nullptr;
+    }
+    return *this;
+  }
+  ~FutureWriter() {
+    if (handle) {
+      detail::sym_stream_drop(handle);
+      handle = nullptr;
+    }
+  }
+  FutureWriter(const FutureWriter &) = delete;
+  FutureWriter &operator=(const FutureWriter &) = delete;
+
+  uint8_t *get_handle() const { return handle; }
+  uint8_t *into_handle() {
+    uint8_t *h = handle;
+    handle = nullptr;
+    return h;
+  }
+
+  /// Returns false if the reader was dropped before the value was delivered
+  Task<bool> write(T value) {
+    assert(handle);
+    FutureWriter<T> self(into_handle());
+    const auto *vt = detail::get_future_vtable<T>();
+    detail::SymLowered data(self.handle, 1, vt->size,
+                            &detail::sym_discard_future<T>);
+    vt->lower(std::move(value), data.mem);
+    co_return co_await detail::sym_write(self.handle, data);
+  }
+};
+
+template <>
+class FutureWriter<void> {
+public:
+  uint8_t *handle = nullptr;
+  FutureWriter() = default;
+  explicit FutureWriter(uint8_t *h) : handle(h) {}
+  FutureWriter(FutureWriter &&other) noexcept : handle(other.handle) {
+    other.handle = nullptr;
+  }
+  FutureWriter &operator=(FutureWriter &&other) noexcept {
+    if (this != &other) {
+      if (handle) {
+        detail::sym_stream_drop(handle);
+      }
+      handle = other.handle;
+      other.handle = nullptr;
+    }
+    return *this;
+  }
+  ~FutureWriter() {
+    if (handle) {
+      detail::sym_stream_drop(handle);
+      handle = nullptr;
+    }
+  }
+  FutureWriter(const FutureWriter &) = delete;
+  FutureWriter &operator=(const FutureWriter &) = delete;
+
+  uint8_t *get_handle() const { return handle; }
+  uint8_t *into_handle() {
+    uint8_t *h = handle;
+    handle = nullptr;
+    return h;
+  }
+
+  Task<bool> write() {
+    assert(handle);
+    FutureWriter<void> self(into_handle());
+    detail::SymLowered data(self.handle, 1, 0, nullptr);
+    co_return co_await detail::sym_write(self.handle, data);
+  }
+};
+
+template <typename T = void>
+inline std::pair<FutureWriter<T>, FutureReader<T>> future_new() {
+  uint8_t *writer = detail::WIT_SYM_STR(X5BconstructorX5Dstream_obj)();
+  uint8_t *reader =
+      detail::WIT_SYM_STR(X5BmethodX5Dstream_objX2Eclone)(writer, 0);
+  return {FutureWriter<T>(writer), FutureReader<T>(reader)};
+}
+#else
 template <typename T = void>
 class FutureReader {
 public:
@@ -1400,6 +2219,8 @@ inline std::pair<FutureWriter<T>, FutureReader<T>> future_new() {
   return {FutureWriter<T>(writer), FutureReader<T>(reader)};
 }
 
+#endif // WIT_SYMMETRIC
+
 enum class StreamState {
   Complete,
   Dropped,
@@ -1411,6 +2232,352 @@ struct StreamStatus {
   size_t count;
 };
 
+#ifdef WIT_SYMMETRIC
+template <typename T = void>
+class StreamReader {
+public:
+  uint8_t *handle = nullptr;
+  bool peer_dropped = false;
+  // elements a writer provided beyond what has been asked for
+  std::vector<T> leftover;
+  StreamReader() = default;
+  explicit StreamReader(uint8_t *h) : handle(h) {}
+  StreamReader(StreamReader &&other) noexcept
+      : handle(other.handle), peer_dropped(other.peer_dropped),
+        leftover(std::move(other.leftover)) {
+    other.handle = nullptr;
+    other.peer_dropped = false;
+  }
+  StreamReader &operator=(StreamReader &&other) noexcept {
+    if (this != &other) {
+      if (handle) {
+        detail::sym_stream_drop(handle);
+      }
+      handle = other.handle;
+      peer_dropped = other.peer_dropped;
+      leftover = std::move(other.leftover);
+      other.handle = nullptr;
+      other.peer_dropped = false;
+    }
+    return *this;
+  }
+  ~StreamReader() {
+    if (handle) {
+      detail::sym_stream_drop(handle);
+      handle = nullptr;
+    }
+  }
+  StreamReader(const StreamReader &) = delete;
+  StreamReader &operator=(const StreamReader &) = delete;
+
+  uint8_t *get_handle() const { return handle; }
+  uint8_t *into_handle() {
+    uint8_t *h = handle;
+    handle = nullptr;
+    peer_dropped = false;
+    return h;
+  }
+
+  Task<std::optional<T>> next() {
+    auto [st, items] = co_await read_chunk(1);
+    (void)st;
+    if (items.empty()) {
+      co_return std::nullopt;
+    }
+    co_return std::move(items[0]);
+  }
+
+  Task<std::pair<StreamStatus, std::vector<T>>> read_chunk(size_t max_count) {
+    assert(handle);
+    std::vector<T> result;
+    if (leftover.empty()) {
+      if (peer_dropped) {
+        co_return std::make_pair(StreamStatus{StreamState::Dropped, 0},
+                                 std::vector<T>{});
+      }
+      const auto *vt = detail::get_stream_vtable<T>();
+      detail::SymReadBuffer buf(handle, vt->size * max_count, vt->size);
+      detail::SymRead res = co_await detail::sym_read(handle, buf, max_count);
+      if (res.count == 0) {
+        peer_dropped = true;
+        co_return std::make_pair(StreamStatus{StreamState::Dropped, 0},
+                                 std::vector<T>{});
+      }
+      result.reserve(res.count);
+      for (size_t i = 0; i < res.count; ++i) {
+        result.push_back(vt->lift(res.data + i * vt->size));
+      }
+    } else {
+      result = std::move(leftover);
+      leftover.clear();
+    }
+    if (result.size() > max_count) {
+      // the writer handed over more than requested
+      for (size_t i = max_count; i < result.size(); ++i) {
+        leftover.push_back(std::move(result[i]));
+      }
+      while (result.size() > max_count) {
+        result.pop_back();
+      }
+    }
+    size_t amt = result.size();
+    co_return std::make_pair(StreamStatus{StreamState::Complete, amt},
+                             std::move(result));
+  }
+
+  Task<std::vector<T>> read(size_t max_count) {
+    auto [st, vec] = co_await read_chunk(max_count);
+    (void)st;
+    co_return std::move(vec);
+  }
+
+  Task<std::vector<T>> collect() {
+    std::vector<T> result;
+    while (true) {
+      auto item = co_await next();
+      if (!item.has_value()) {
+        break;
+      }
+      result.push_back(std::move(*item));
+    }
+    co_return result;
+  }
+};
+
+template <>
+class StreamReader<void> {
+public:
+  uint8_t *handle = nullptr;
+  bool peer_dropped = false;
+  size_t leftover = 0;
+  StreamReader() = default;
+  explicit StreamReader(uint8_t *h) : handle(h) {}
+  StreamReader(StreamReader &&other) noexcept
+      : handle(other.handle), peer_dropped(other.peer_dropped),
+        leftover(other.leftover) {
+    other.handle = nullptr;
+    other.peer_dropped = false;
+    other.leftover = 0;
+  }
+  StreamReader &operator=(StreamReader &&other) noexcept {
+    if (this != &other) {
+      if (handle) {
+        detail::sym_stream_drop(handle);
+      }
+      handle = other.handle;
+      peer_dropped = other.peer_dropped;
+      leftover = other.leftover;
+      other.handle = nullptr;
+      other.peer_dropped = false;
+      other.leftover = 0;
+    }
+    return *this;
+  }
+  ~StreamReader() {
+    if (handle) {
+      detail::sym_stream_drop(handle);
+      handle = nullptr;
+    }
+  }
+  StreamReader(const StreamReader &) = delete;
+  StreamReader &operator=(const StreamReader &) = delete;
+
+  uint8_t *get_handle() const { return handle; }
+  uint8_t *into_handle() {
+    uint8_t *h = handle;
+    handle = nullptr;
+    peer_dropped = false;
+    return h;
+  }
+
+  Task<StreamStatus> read(size_t max_count = 1) {
+    assert(handle);
+    size_t amt = leftover;
+    if (amt == 0) {
+      if (peer_dropped) {
+        co_return StreamStatus{StreamState::Dropped, 0};
+      }
+      detail::SymReadBuffer buf(handle, 0, 0);
+      detail::SymRead res = co_await detail::sym_read(handle, buf, max_count);
+      if (res.count == 0) {
+        peer_dropped = true;
+        co_return StreamStatus{StreamState::Dropped, 0};
+      }
+      amt = res.count;
+    }
+    leftover = amt > max_count ? amt - max_count : 0;
+    amt = amt > max_count ? max_count : amt;
+    co_return StreamStatus{StreamState::Complete, amt};
+  }
+
+  Task<bool> next() {
+    auto st = co_await read(1);
+    co_return st.count > 0;
+  }
+};
+
+template <typename T = void>
+class StreamWriter {
+public:
+  uint8_t *handle = nullptr;
+  bool peer_dropped = false;
+  StreamWriter() = default;
+  explicit StreamWriter(uint8_t *h) : handle(h) {}
+  StreamWriter(StreamWriter &&other) noexcept
+      : handle(other.handle), peer_dropped(other.peer_dropped) {
+    other.handle = nullptr;
+    other.peer_dropped = false;
+  }
+  StreamWriter &operator=(StreamWriter &&other) noexcept {
+    if (this != &other) {
+      if (handle) {
+        detail::sym_stream_drop(handle);
+      }
+      handle = other.handle;
+      peer_dropped = other.peer_dropped;
+      other.handle = nullptr;
+      other.peer_dropped = false;
+    }
+    return *this;
+  }
+  ~StreamWriter() {
+    if (handle) {
+      detail::sym_stream_drop(handle);
+      handle = nullptr;
+    }
+  }
+  StreamWriter(const StreamWriter &) = delete;
+  StreamWriter &operator=(const StreamWriter &) = delete;
+
+  uint8_t *get_handle() const { return handle; }
+  uint8_t *into_handle() {
+    uint8_t *h = handle;
+    handle = nullptr;
+    peer_dropped = false;
+    return h;
+  }
+
+  /// Writes all of the values unless the reader goes away, the status tells
+  /// how many were written. Values which weren't written are dropped.
+  Task<StreamStatus> write(std::vector<T> values) {
+    assert(handle);
+    if (peer_dropped) {
+      co_return StreamStatus{StreamState::Dropped, 0};
+    }
+    const auto *vt = detail::get_stream_vtable<T>();
+    size_t count = values.size();
+    detail::SymLowered data(handle, count, vt->size,
+                            &detail::sym_discard_stream<T>);
+    for (size_t i = 0; i < count; ++i) {
+      vt->lower(std::move(values[i]), data.mem + i * vt->size);
+    }
+    // the write completes when all values were taken or the reader is gone
+    if (count > 0 && !co_await detail::sym_write(handle, data)) {
+      peer_dropped = true;
+    }
+    size_t done = data.done;
+    StreamState s = done > 0               ? StreamState::Complete
+                    : peer_dropped         ? StreamState::Dropped
+                                           : StreamState::Cancelled;
+    co_return StreamStatus{s, done};
+  }
+
+  Task<bool> write_one(T value) {
+    std::vector<T> values;
+    values.push_back(std::move(value));
+    auto st = co_await write(std::move(values));
+    co_return st.count > 0;
+  }
+
+  Task<size_t> write_all(std::vector<T> values) {
+    if (values.empty() || peer_dropped) {
+      co_return 0;
+    }
+    auto st = co_await write(std::move(values));
+    co_return st.count;
+  }
+
+  Task<size_t> write_all(wit::vector<T> values) {
+    std::vector<T> vec;
+    vec.reserve(values.size());
+    for (size_t i = 0; i < values.size(); ++i) {
+      vec.push_back(std::move(values[i]));
+    }
+    co_return co_await write_all(std::move(vec));
+  }
+};
+
+template <>
+class StreamWriter<void> {
+public:
+  uint8_t *handle = nullptr;
+  bool peer_dropped = false;
+  StreamWriter() = default;
+  explicit StreamWriter(uint8_t *h) : handle(h) {}
+  StreamWriter(StreamWriter &&other) noexcept
+      : handle(other.handle), peer_dropped(other.peer_dropped) {
+    other.handle = nullptr;
+    other.peer_dropped = false;
+  }
+  StreamWriter &operator=(StreamWriter &&other) noexcept {
+    if (this != &other) {
+      if (handle) {
+        detail::sym_stream_drop(handle);
+      }
+      handle = other.handle;
+      peer_dropped = other.peer_dropped;
+      other.handle = nullptr;
+      other.peer_dropped = false;
+    }
+    return *this;
+  }
+  ~StreamWriter() {
+    if (handle) {
+      detail::sym_stream_drop(handle);
+      handle = nullptr;
+    }
+  }
+  StreamWriter(const StreamWriter &) = delete;
+  StreamWriter &operator=(const StreamWriter &) = delete;
+
+  uint8_t *get_handle() const { return handle; }
+  uint8_t *into_handle() {
+    uint8_t *h = handle;
+    handle = nullptr;
+    peer_dropped = false;
+    return h;
+  }
+
+  Task<StreamStatus> write(size_t count = 1) {
+    assert(handle);
+    if (peer_dropped) {
+      co_return StreamStatus{StreamState::Dropped, 0};
+    }
+    detail::SymLowered data(handle, count, 0, nullptr);
+    if (count > 0 && !co_await detail::sym_write(handle, data)) {
+      peer_dropped = true;
+    }
+    size_t done = data.done;
+    StreamState s = done > 0               ? StreamState::Complete
+                    : peer_dropped         ? StreamState::Dropped
+                                           : StreamState::Cancelled;
+    co_return StreamStatus{s, done};
+  }
+
+  Task<bool> write_one() {
+    auto st = co_await write(1);
+    co_return st.count > 0;
+  }
+};
+
+template <typename T = void>
+inline std::pair<StreamWriter<T>, StreamReader<T>> stream_new() {
+  uint8_t *writer = detail::WIT_SYM_STR(X5BconstructorX5Dstream_obj)();
+  uint8_t *reader =
+      detail::WIT_SYM_STR(X5BmethodX5Dstream_objX2Eclone)(writer, 0);
+  return {StreamWriter<T>(writer), StreamReader<T>(reader)};
+}
+#else
 template <typename T = void>
 class StreamReader {
 public:
@@ -1875,6 +3042,10 @@ inline std::pair<StreamWriter<T>, StreamReader<T>> stream_new() {
   return {StreamWriter<T>(writer), StreamReader<T>(reader)};
 }
 
+#endif // WIT_SYMMETRIC
+
+#endif // __cpp_impl_coroutine
+
 class ErrorContext {
 public:
   int32_t handle = -1;
@@ -1888,3 +3059,4 @@ public:
   }
 };
 } // namespace wit
+#endif // WIT_BINDGEN_WIT_H_DEFINED

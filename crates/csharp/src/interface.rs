@@ -790,6 +790,7 @@ impl InterfaceGenerator<'_> {
                             &mut bindgen,
                             name.clone(),
                             &param.ty,
+                            false,
                         )
                     })
                     .collect();
@@ -1749,6 +1750,7 @@ var {async_status_var} = {raw_name}({wasm_params});
             &mut f,
             address.into(),
             ty,
+            false,
         );
 
         (f.src, result)
@@ -1773,6 +1775,7 @@ var {async_status_var} = {raw_name}({wasm_params});
             address.into(),
             value.into(),
             ty,
+            false,
         );
 
         f.src

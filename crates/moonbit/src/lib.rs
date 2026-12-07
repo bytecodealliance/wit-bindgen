@@ -2252,7 +2252,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
             Instruction::IterBasePointer => results.push("iter_base".into()),
 
-            Instruction::CallWasm { sig, name } => {
+            Instruction::CallWasm { sig, name, .. } => {
                 let assignment = match &sig.results[..] {
                     [result] => {
                         let ty = wasm_type(*result);
