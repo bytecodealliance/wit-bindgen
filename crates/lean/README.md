@@ -1,0 +1,88 @@
+# wit-bindgen-lean
+
+Lean 4 guest bindings generator for WIT. Lean compiles to C, so this crate
+runs the `wit-bindgen-c` generator unchanged for the canonical ABI work and
+adds two files:
+
+* `<World>.lean`: Lean types, `@[extern]` declarations for imports and
+  `Export.*` signatures for exports.
+* `<world>_lean.c`: a C bridge converting between the C structures and Lean
+  objects.
+
+```sh
+wit-bindgen lean --world my-world --init-module Main wit/
+```
+
+Implement an export with `@[export <symbol>]`; the symbol is shown in the doc
+comment of each `Export.*` signature:
+
+```lean
+@[export lean_exports_w_hello] def hello : W.Export.hello := pure "hello"
+```
+
+## Type mapping
+
+| WIT | Lean |
+| --- | --- |
+| `u8`..`u64`, `s8`..`s64` | `UInt8`..`UInt64`, `Int8`..`Int64` |
+| `f32`, `f64` | `Float32`, `Float` |
+| `bool`, `char`, `string` | `Bool`, `Char`, `String` |
+| `list<u8>`, `list<T>` | `ByteArray`, `Array T` |
+| `map<K, V>` | `Array (K × V)` |
+| `option<T>`, `result<T, E>` | `Option T`, `Except E T` |
+| `tuple<A, B, ..>` | `A × B × ..` |
+| `record`, `variant`, `enum` | `structure`, `inductive` |
+| `flags` | `structure` with a `bits` field |
+
+Functions are `BaseIO`. Requires Lean 4.36 or newer (the bridge relies on the
+erased world token of `BaseIO` in the C ABI).
+
+## Status
+
+Supported: functions, all types in the table, and resources. `async` functions are
+bound synchronously (the generator forces `--sync=all`): an async import blocks until it
+returns and an async export runs to completion, so Lean cannot yield or run concurrently.
+A Lean async export therefore cannot be paired with a C runner that expects a pending
+subtask (`simple-yield`, `simple-pending-import` only have Lean runners).
+
+Imported resources are a `structure` wrapping the handle; constructors, methods
+and static functions are `@[extern]` declarations in its namespace (`Foo.new`,
+`Foo.method`) and `Foo.drop` must be called explicitly, as Lean has no
+destructors. Exported resources are represented by `Foo.Rep := Dynamic` (see
+`Dynamic.mk` and `Dynamic.get?`) and live under the `Export` namespace; the
+representation is released when the last handle is dropped by the host.
+Records and variants that hold a handle of an exported resource compare by
+identity (`BEq Dynamic`). Borrowed handles of exported resources are accepted as
+parameters of exports. A resource that is both imported and exported by the same
+world is not yet supported, and so a borrow of an exported resource cannot be
+passed to an import.
+
+Futures and streams have a low-level, blocking API mirroring the component-model
+intrinsics: `Future.new`/`Stream.new`, `FutureReader.read`, `FutureWriter.write`,
+`StreamReader.read n`, `StreamWriter.write xs`, `cancel`, `drop`, plus `WaitableSet`
+(`new/join/leave/wait/poll/drop`) and `WaitEvent`/`WaitableStatus`. Only payloads that are
+none or primitive (bool, integers, floats, char) are supported; others make the generator
+report "not supported by the Lean generator". Read/write buffers must be kept alive until
+the operation finishes and then freed with `ReadBuf.release`/`WriteBuf.release`. A future's
+status count is always 0 and a reader dropped after a full read makes the write report
+`dropped`. Wasmtime traps on same-component bool/char payloads and on dropping a future
+writer that never wrote, so those are tested across components.
+
+Not yet supported (the generator reports an error): fixed-length lists, error-context,
+non-primitive future/stream payloads, and async-lowered imports or concurrent exports.
+
+Building a wasm component additionally needs a wasm build of the Lean runtime,
+which no official toolchain provides yet. A spike showed that Lean 4.36's
+runtime, `Init` and `Std` build with wasi-sdk (`wasm32-wasip2`, no Emscripten) after a
+small patch set, and a Lean-backed component export ran under Wasmtime; async
+I/O, libuv, processes and threads are unavailable there. The test harness
+(`crates/test/src/lean.rs`) builds components, using the runtime build in
+[`runtime/`](runtime/README.md), when `LEAN_WASM_RUNTIME` (a
+directory with `include/`, `lib/libleanrt.a`, `lib/libleanInit.a` and `lib/libleanStd.a`),
+`WASI_SDK_PATH` and optionally `WASM_OPT` (Binaryen) are set, and
+every synchronous runtime test under `tests/runtime` that has a C runner (accessors, demo,
+flavorful, lists, many-arguments, map, numbers, records, resource-borrow, strings and variants)
+has a Lean implementation (`test.lean`) and a Lean runner (`runner.lean`), and passes in all four
+runner/test pairings with C under Wasmtime (accessors need Wasmtime 51 or later). The async
+tests are not covered. `tests/native/run.sh` exercises the
+bridge natively against a mock implementation of the imports.
