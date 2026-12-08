@@ -189,7 +189,13 @@ status count is always 0 and a reader dropped after a full read makes the write 
 `dropped`. Wasmtime traps on same-component bool/char payloads and on dropping a future
 writer that never wrote, so those are tested across components.
 
-Fixed-length lists are `Vector T N` (`#v[1, 2, 3]`). Not yet supported (the generator reports an error): error-context.
+Fixed-length lists are `Vector T N` (`#v[1, 2, 3]`).
+
+An `error-context` is an `ErrorContext` structure wrapping the handle, declared when the
+world uses one, with `ErrorContext.new message`, `debugMessage` and `drop`. Every handle
+received, as an export parameter or an import result, is new and owned by the receiver.
+Passing one to an import or returning one from an export copies it, so the sender keeps its
+own handle, and each handle must be dropped explicitly.
 
 Building a wasm component additionally needs a wasm build of the Lean runtime,
 which no official toolchain provides yet. A spike showed that Lean 4.36's

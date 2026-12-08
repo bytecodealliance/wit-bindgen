@@ -53,6 +53,7 @@ pub fn generate(ctx: &Ctx) -> Result<String> {
 
     out.push_str(&crate::async_::lean_prelude(ctx)?);
     out.push_str(&crate::threading::lean_decls(ctx));
+    out.push_str(&crate::error_context::lean_decls(ctx));
 
     let mut live = LiveTypes::default();
     live.add_world(resolve, ctx.world);
@@ -121,7 +122,7 @@ pub fn lean_type(ctx: &Ctx, ty: &Type) -> Result<String> {
         Type::F64 => "Float".into(),
         Type::Char => "Char".into(),
         Type::String => "String".into(),
-        Type::ErrorContext => bail!("error-context is not supported by the Lean generator yet"),
+        Type::ErrorContext => format!("{}.ErrorContext", ctx.root),
         Type::Id(id) => {
             let def = &ctx.resolve.types[*id];
             if def.name.is_some() {
