@@ -84,11 +84,6 @@ jobs:
           # For now csharp doesn't work on macos, so exclude it from testing.
           - os: macos-latest
             lang: csharp
-          # The Lean runtime build and its tooling are only set up on Linux.
-          - os: macos-latest
-            lang: lean
-          - os: windows-latest
-            lang: lean
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
@@ -140,11 +135,27 @@ jobs:
       run: |
         curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
         echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      if: matrix.lang == 'lean'
+      if: matrix.lang == 'lean' && matrix.os != 'windows-latest'
+    - name: Install Lean (Windows)
+      run: |
+        Invoke-WebRequest -UseBasicParsing -Uri https://elan.lean-lang.org/elan-init.ps1 -OutFile elan-init.ps1
+        ./elan-init.ps1 -NoPrompt 1 -DefaultToolchain leanprover/lean4:v4.36.0
+        & "$env:USERPROFILE\.elan\bin\lean.exe" --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "$env:USERPROFILE\.elan\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      shell: powershell
+      if: matrix.lang == 'lean' && matrix.os == 'windows-latest'
     - name: Install Binaryen
       run: |
-        curl --retry 5 --retry-all-errors -L https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
-        echo "WASM_OPT=$RUNNER_TEMP/binaryen-version_134.a/bin/wasm-opt" >> $GITHUB_ENV
+        case "$RUNNER_OS" in
+          Linux) target=x86_64-linux; exe=wasm-opt ;;
+          macOS) target=arm64-macos; exe=wasm-opt ;;
+          Windows) target=x86_64-windows; exe=wasm-opt.exe ;;
+        esac
+        curl --fail --retry 5 --retry-all-errors -L https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-$target.tar.gz | tar xz -C .
+        "./binaryen-version_134.a/bin/$exe" --version
+        echo "WASM_OPT=$RUNNER_TEMP/binaryen-version_134.a/bin/$exe" >> $GITHUB_ENV
+      working-directory: ${{ runner.temp }}
       if: matrix.lang == 'lean'
     - uses: actions/cache@v4
       with:
@@ -154,6 +165,8 @@ jobs:
     - name: Build the wasm Lean runtime
       run: |
         export VCPKG_ROOT="$VCPKG_INSTALLATION_ROOT"
+        # CMake needs a Windows-style path.
+        if [ "$RUNNER_OS" = Windows ]; then export WASI_SDK_PATH="$(cygpath -m "$WASI_SDK_PATH")"; fi
         "$VCPKG_ROOT/vcpkg" install --triplet wasm32-wasip2 \
           --x-install-root=vcpkg_installed
       working-directory: crates/lean/tests/vcpkg
@@ -199,7 +212,7 @@ jobs:
         cargo run test --languages lean --c-target wasm32-wasip3 --runner /tmp/wasmtime-p3.sh \
           tests/runtime/lean-tasks crates/lean/tests/threads --artifacts target/artifacts-p3
       working-directory: crates/lean/tests/vcpkg
-      if: matrix.lang == 'lean'
+      if: matrix.lang == 'lean' && matrix.os != 'windows-latest'
 
   test_unit:
     name: Crate Unit Tests
