@@ -17,6 +17,8 @@ The port downloads Lean `v4.36.0`, applies `lean-wasi.patch`, and builds the lib
 `CMakeLists.txt` next to it (the triplet is in `triplets/`). The patch selects Lean's existing
 no-libuv stubs, removes signal stacks and POSIX stack and RSS queries, and adds a small
 synchronous replacement (`wasi-compat/`) for the libuv functions used by file operations.
+It also selects the 32-bit static scalar-literal layout by pointer width, so boxed
+`UInt64` constants retain their high bits on WASI as well as Emscripten.
 Processes, threads, networking, asynchronous I/O and temporary files are not available, and
 the filesystem wrappers are untested.
 

@@ -26,5 +26,8 @@ heck = { workspace = true }
 wit-component = { workspace = true }
 clap = { workspace = true, optional = true }
 
+[dev-dependencies]
+test-helpers = { path = '../test-helpers' }
+
 [features]
 clap = ['dep:clap', 'wit-bindgen-core/clap', 'wit-bindgen-c/clap']

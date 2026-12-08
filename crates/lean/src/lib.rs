@@ -14,6 +14,7 @@
 //!
 //! See `README.md` for the Lean-side conventions.
 
+mod abi;
 mod async_;
 mod bridge;
 mod lean_gen;
@@ -389,7 +390,12 @@ impl WorldGenerator for Lean {
         let ctx = Ctx::new(resolve, world, &self.c, &self.opts);
         check_supported(&ctx)?;
         files.push(&ctx.lean_file(), lean_gen::generate(&ctx)?.as_bytes());
-        files.push(&ctx.bridge_file(), bridge::generate(&ctx)?.as_bytes());
+        let (bridge, certificate) = bridge::generate(&ctx)?;
+        files.push(&ctx.bridge_file(), bridge.as_bytes());
+        files.push(
+            &format!("{}.abi.lean", self.c.world_name().to_snake_case()),
+            certificate.as_bytes(),
+        );
         Ok(())
     }
 }

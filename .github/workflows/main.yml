@@ -192,6 +192,10 @@ jobs:
           --artifacts target/artifacts \
           --rust-wit-bindgen-path ./crates/guest-rust
 
+    - name: Check Lean ABI certificates
+      run: cargo test -p wit-bindgen-lean --test abi -- --include-ignored
+      if: matrix.lang == 'lean'
+
     # Run all runtime tests for this language, and also enable Rust & C in case
     # this language only implements either the runner or test component
     - run: |
@@ -208,9 +212,9 @@ jobs:
         cp -r /tmp/vcpkg_p3/wasm32-wasip3 vcpkg_installed/
         printf '#!/bin/sh\nexec wasmtime -Wcomponent-model-async,component-model-threading -Sp3 "$@"\n' > /tmp/wasmtime-p3.sh
         chmod +x /tmp/wasmtime-p3.sh
-        cd ../../..
-        cargo run test --languages lean --c-target wasm32-wasip3 --runner /tmp/wasmtime-p3.sh \
-          tests/runtime/lean-tasks crates/lean/tests/threads --artifacts target/artifacts-p3
+        cd ../../../..
+        cargo run test --languages c,lean --c-target wasm32-wasip3 --runner /tmp/wasmtime-p3.sh \
+          tests/runtime/lean-tasks crates/lean/tests/threads tests/runtime/lean-abi --artifacts target/artifacts-p3
       working-directory: crates/lean/tests/vcpkg
       if: matrix.lang == 'lean' && matrix.os != 'windows-latest'
 

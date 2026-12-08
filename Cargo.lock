@@ -1605,6 +1605,7 @@ dependencies = [
  "anyhow",
  "clap",
  "heck",
+ "test-helpers",
  "wit-bindgen-c",
  "wit-bindgen-core",
  "wit-component",
