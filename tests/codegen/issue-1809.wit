@@ -1,0 +1,31 @@
+// Regression fixture for #1809: the C generator must emit the `[dtor]...`
+// export name with the raw WIT (kebab-case) name, not the snake-case C
+// identifier. `wasm-tools component new` binds `[dtor]<T>` on the
+// matching resource's canonical name; a mismatch silently drops the
+// destructor from the resource type, turning `resource.drop` into a
+// no-op.
+//
+// Before the fix the emitted C contained:
+//   __attribute__((__export_name__("local:dtor/api#[dtor]my_widget")))
+// After:
+//   __attribute__((__export_name__("local:dtor/api#[dtor]my-widget")))
+
+package local:dtor;
+
+interface api {
+  // Hyphenated-name resource — exercises the previously-defective path.
+  resource my-widget {
+    constructor(seed: u32);
+    bump: func() -> u32;
+  }
+
+  // Non-hyphenated control that was already correct.
+  resource widget {
+    constructor(seed: u32);
+    bump: func() -> u32;
+  }
+}
+
+world w {
+  export api;
+}
