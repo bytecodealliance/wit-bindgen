@@ -54,10 +54,10 @@ impl LanguageMethods for C {
         &self,
         _runner: &Runner,
         _name: &str,
-        config: &crate::config::WitConfig,
+        _config: &crate::config::WitConfig,
         _args: &[String],
     ) -> bool {
-        config.error_context
+        false
     }
 
     fn codegen_test_variants(&self) -> &[(&str, &[&str])] {
