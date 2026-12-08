@@ -165,17 +165,39 @@ theorem execute_read (memory : Memory α) (writes : List (Write α))
 /-- A physical field order and scalar offsets, supplied by the Rust emitter.
     Object offsets are slot indices; scalar offsets are relative to the scalar area. -/
 structure RecordPlan (n : Nat) where
-  fields : Vector Repr n
-  order : Vector (Fin n) n
-  inverse : Vector (Fin n) n
-  offsets : Vector Nat n
-  accessors : Vector Repr n
+  fields : Fin n → Repr
+  order : Fin n → Fin n
+  inverse : Fin n → Fin n
+  offsets : Fin n → Nat
+  accessors : Fin n → Repr
   objects : Nat
   scalarBytes : Nat
 
+/-- 16-bit entries packed into one natural number. Certificates use tables instead of
+    list or vector literals: the kernel's GMP-backed `Nat` operations make each lookup
+    cheap, whereas indexing a literal makes large certificates slow and memory-hungry. -/
+@[irreducible] def Table.ofList : List Nat → Nat
+  | [] => 0
+  | x :: xs => x + (Table.ofList xs <<< 16)
+
+def Table.get (t : Nat) (i : Fin n) : Nat :=
+  (t >>> (16 * i.val)) % 65536
+
+def Table.fin (t : Nat) (i : Fin n) : Fin n :=
+  ⟨Table.get t i % n, Nat.mod_lt _ (Nat.lt_of_le_of_lt (Nat.zero_le _) i.isLt)⟩
+
+def Repr.index : Repr → Nat
+  | .u8 => 0 | .u16 => 1 | .u32 => 2 | .u64 => 3 | .f32 => 4 | .f64 => 5 | .obj => 6
+
+def Repr.ofIndex : Nat → Repr
+  | 0 => .u8 | 1 => .u16 | 2 => .u32 | 3 => .u64 | 4 => .f32 | 5 => .f64 | _ => .obj
+
+def Table.repr (t : Nat) (i : Fin n) : Repr :=
+  Repr.ofIndex (Table.get t i)
+
 def RecordPlan.access (p : RecordPlan n) (i : Fin n) : Access :=
-  if p.accessors.get i = .obj then .object (p.offsets.get i)
-  else .scalar (p.offsets.get i) (p.accessors.get i).bytes
+  if p.accessors i = .obj then .object (p.offsets i)
+  else .scalar (p.offsets i) (p.accessors i).bytes
 
 /-- `lean_alloc_ctor` requires a tag of at most `LeanMaxCtorTag` (lean.h). -/
 def leanMaxCtorTag : Nat := 243
@@ -183,42 +205,121 @@ def leanMaxCtorTag : Nat := 243
 /-- Lean's compiler rejects constructors with more scalar bytes than this (lean.h). -/
 def leanMaxCtorScalarsSize : Nat := 1023
 
-def RecordPlan.Valid (p : RecordPlan n) : Prop :=
+/-- Per-field properties: limits, size, permutation, widths, slots, alignment, bounds. -/
+def RecordPlan.Shape (p : RecordPlan n) : Prop :=
   (p.objects ≤ min 255 n ∧ p.scalarBytes ≤ leanMaxCtorScalarsSize) ∧
-  p.scalarBytes = (p.fields.toList.map Repr.bytes).sum ∧
-  (∀ i, p.order.get (p.inverse.get i) = i ∧ p.inverse.get (p.order.get i) = i) ∧
+  p.scalarBytes = (List.ofFn fun i => (p.fields i).bytes).sum ∧
+  (∀ i, p.order (p.inverse i) = i ∧ p.inverse (p.order i) = i) ∧
   (∀ i : Fin n,
-    let r := p.fields.get (p.order.get i)
-    p.accessors.get i = r ∧ (p.access i).InBounds p.objects p.scalarBytes ∧
-    if i.val < p.objects then r = .obj ∧ p.offsets.get i = i.val
-    else r ≠ .obj ∧ p.offsets.get i % r.bytes = 0) ∧
+    let r := p.fields (p.order i)
+    p.accessors i = r ∧ (p.access i).InBounds p.objects p.scalarBytes ∧
+    if i.val < p.objects then r = .obj ∧ p.offsets i = i.val
+    else r ≠ .obj ∧ p.offsets i % r.bytes = 0)
+
+/-- Scalar slot `i` precedes `j`: wider first, then source order. -/
+def RecordPlan.Ranked (p : RecordPlan n) (i j : Fin n) : Prop :=
+  (p.fields (p.order j)).bytes < (p.fields (p.order i)).bytes ∨
+  ((p.fields (p.order i)).bytes = (p.fields (p.order j)).bytes ∧
+    (p.order i).val < (p.order j).val)
+
+def RecordPlan.Valid (p : RecordPlan n) : Prop :=
+  p.Shape ∧
   (∀ i j : Fin n, i ≠ j → (p.access i).Disjoint (p.access j)) ∧
   (∀ i j : Fin n, i.val < j.val →
-    if j.val < p.objects then (p.order.get i).val < (p.order.get j).val
+    if j.val < p.objects then (p.order i).val < (p.order j).val
     else if i.val < p.objects then True
-    else
-      let a := (p.fields.get (p.order.get i)).bytes
-      let b := (p.fields.get (p.order.get j)).bytes
-      b < a ∨ (a = b ∧ (p.order.get i).val < (p.order.get j).val))
+    else p.Ranked i j)
 
-instance (p : RecordPlan n) : Decidable p.Valid :=
-  inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _))
+/-- Ordering and packing of consecutive slots `i` and `j = i + 1`. -/
+def RecordPlan.Adjacent (p : RecordPlan n) (i j : Fin n) : Prop :=
+  (j.val < p.objects → (p.order i).val < (p.order j).val) ∧
+  (p.objects ≤ i.val →
+    p.Ranked i j ∧ p.offsets i + (p.accessors i).bytes ≤ p.offsets j)
+
+/-- A linear-size condition implying `Valid` (`valid_of_checked`). Deciding `Valid`
+    directly compares every pair of fields, which is impractical for large records. -/
+def RecordPlan.Checked (p : RecordPlan n) : Prop :=
+  p.Shape ∧
+  ∀ i : Fin (n - 1),
+    p.Adjacent ⟨i.val, by have := i.isLt; omega⟩ ⟨i.val + 1, by have := i.isLt; omega⟩
+
+instance (p : RecordPlan n) : Decidable p.Checked := by
+  unfold RecordPlan.Checked RecordPlan.Shape RecordPlan.Adjacent RecordPlan.Ranked
+  exact inferInstance
+
+theorem Access.Disjoint.symm {a b : Access} (separate : a.Disjoint b) : b.Disjoint a := by
+  cases a <;> cases b <;> simp only [Access.Disjoint] at * <;> omega
+
+/-- A relation holding between consecutive indices of `[lo, hi)` holds between all
+    ordered pairs, if it is transitive. -/
+private theorem chain {P : Fin n → Fin n → Prop}
+    (trans : ∀ {a b c : Fin n}, P a b → P b c → P a c) {lo hi : Nat} (bound : hi ≤ n)
+    (step : ∀ k (lt : k + 1 < hi), lo ≤ k → P ⟨k, by omega⟩ ⟨k + 1, by omega⟩) :
+    ∀ i j : Fin n, lo ≤ i.val → i.val < j.val → j.val < hi → P i j := by
+  intro ⟨i, hi'⟩ ⟨j, hj⟩ low lt high
+  simp only at low lt high
+  induction j with
+  | zero => omega
+  | succ j ih =>
+    by_cases eq : i = j
+    · subst eq; exact step i high low
+    · exact trans (ih (by omega) (by omega) (by omega)) (step j high (by omega))
+
+private theorem RecordPlan.access_form (p : RecordPlan n) (shape : p.Shape) (k : Fin n) :
+    if k.val < p.objects then p.access k = .object k.val
+    else p.access k = .scalar (p.offsets k) (p.accessors k).bytes := by
+  obtain ⟨accessor, -, slot⟩ := shape.2.2.2 k
+  unfold access
+  split at slot <;> rename_i lt <;> simp only [lt, ↓reduceIte] <;> rw [accessor]
+  · simp [slot.1, slot.2]
+  · simp [slot.1]
+
+theorem RecordPlan.valid_of_checked (p : RecordPlan n) (checked : p.Checked) : p.Valid := by
+  obtain ⟨shape, adjacent⟩ := checked
+  have objects : p.objects ≤ n := Nat.le_trans shape.1.1 (Nat.min_le_right _ _)
+  have adj : ∀ k (lt : k + 1 < n), p.Adjacent ⟨k, by omega⟩ ⟨k + 1, lt⟩ :=
+    fun k _ => adjacent ⟨k, by omega⟩
+  have sorted := chain (P := fun a b => (p.order a).val < (p.order b).val) (lo := 0)
+    Nat.lt_trans objects (fun k lt _ => (adj k (by omega)).1 lt)
+  have ranked := chain (P := p.Ranked)
+    (fun {_ _ _} ab bc => by unfold Ranked at *; omega) (Nat.le_refl n)
+    (fun k lt low => ((adj k lt).2 low).1)
+  have packed := chain
+    (P := fun a b => p.offsets a + (p.accessors a).bytes ≤ p.offsets b)
+    (fun ab bc => by omega) (Nat.le_refl n) (fun k lt low => ((adj k lt).2 low).2)
+  refine ⟨shape, ?_, ?_⟩
+  · have ordered : ∀ i j : Fin n, i.val < j.val → (p.access i).Disjoint (p.access j) := by
+      intro i j lt
+      have fi := p.access_form shape i
+      have fj := p.access_form shape j
+      split at fi <;> split at fj <;> rw [fi, fj] <;> simp only [Access.Disjoint] <;>
+        first | omega | exact .inl (packed i j (by omega) lt j.isLt)
+    intro i j different
+    rcases Nat.lt_or_gt_of_ne (Fin.val_ne_of_ne different) with lt | lt
+    · exact ordered i j lt
+    · exact (ordered j i lt).symm
+  · intro i j lt
+    split
+    · exact sorted i j (Nat.zero_le _) lt (by assumption)
+    · split
+      · trivial
+      · exact ranked i j (by omega) lt j.isLt
 
 def RecordPlan.lower (p : RecordPlan n) (value : Fin n → α) : Fin n → α :=
-  fun slot => value (p.order.get slot)
+  fun slot => value (p.order slot)
 
 def RecordPlan.lift (p : RecordPlan n) (value : Fin n → α) : Fin n → α :=
-  fun field => value (p.inverse.get field)
+  fun field => value (p.inverse field)
 
 theorem RecordPlan.lift_lower (p : RecordPlan n) (valid : p.Valid) (value : Fin n → α) :
     p.lift (p.lower value) = value := by
   funext i
-  simp only [lift, lower, (valid.2.2.1 i).1]
+  simp only [lift, lower, (valid.1.2.2.1 i).1]
 
 theorem RecordPlan.lower_lift (p : RecordPlan n) (valid : p.Valid) (value : Fin n → α) :
     p.lower (p.lift value) = value := by
   funext i
-  simp only [lift, lower, (valid.2.2.1 i).2]
+  simp only [lift, lower, (valid.1.2.2.1 i).2]
 
 abbrev RecordPlan.Values (p : RecordPlan n) (α : Type) :=
   (i : Fin n) → (p.access i).Value α
@@ -232,7 +333,7 @@ theorem RecordPlan.writes_separate (p : RecordPlan n) (valid : p.Valid) (values 
   intro i j hi hj lt
   simp only [writes, List.length_ofFn] at hi hj
   simpa only [writes, List.getElem_ofFn] using
-    valid.2.2.2.2.1 ⟨i, hi⟩ ⟨j, hj⟩ (by intro eq; have h : i = j := congrArg Fin.val eq; omega)
+    valid.2.1 ⟨i, hi⟩ ⟨j, hj⟩ (by intro eq; have h : i = j := congrArg Fin.val eq; omega)
 
 def RecordPlan.store (p : RecordPlan n) (memory : Memory α) (values : p.Values α) : Memory α :=
   execute memory (p.writes values)
@@ -249,7 +350,7 @@ theorem RecordPlan.load_store (p : RecordPlan n) (valid : p.Valid)
 
 theorem RecordPlan.access_bounds (p : RecordPlan n) (valid : p.Valid) (i : Fin n) :
     (p.access i).InBounds p.objects p.scalarBytes :=
-  (valid.2.2.2.1 i).2.1
+  (valid.1.2.2.2 i).2.1
 
 /-- The byte range `(start, width)` of a field in a constructor payload, which holds
     `objects` pointers of `word` bytes followed by the scalar area. This is the
@@ -280,7 +381,7 @@ theorem RecordPlan.physical_disjoint (p : RecordPlan n) (valid : p.Valid) (word 
     (i j : Fin n) (different : i ≠ j) :
     (p.physical word i).1 + (p.physical word i).2 ≤ (p.physical word j).1 ∨
     (p.physical word j).1 + (p.physical word j).2 ≤ (p.physical word i).1 := by
-  have separate := valid.2.2.2.2.1 i j different
+  have separate := valid.2.1 i j different
   have bi := p.access_bounds valid i
   have bj := p.access_bounds valid j
   unfold physical
@@ -295,25 +396,25 @@ theorem RecordPlan.physical_disjoint (p : RecordPlan n) (valid : p.Valid) (word 
   · omega
 
 abbrev RecordPlan.SourceValues (p : RecordPlan n) (α : Type) :=
-  (i : Fin n) → (p.access (p.inverse.get i)).Value α
+  (i : Fin n) → (p.access (p.inverse i)).Value α
 
 def RecordPlan.lowerValues (p : RecordPlan n) (valid : p.Valid)
     (values : p.SourceValues α) : p.Values α :=
-  fun i => cast (congrArg (fun j => (p.access j).Value α) (valid.2.2.1 i).2)
-    (values (p.order.get i))
+  fun i => cast (congrArg (fun j => (p.access j).Value α) (valid.1.2.2.1 i).2)
+    (values (p.order i))
 
 def RecordPlan.liftValues (p : RecordPlan n) (values : p.Values α) : p.SourceValues α :=
-  fun i => values (p.inverse.get i)
+  fun i => values (p.inverse i)
 
 theorem RecordPlan.lift_lowerValues (p : RecordPlan n) (valid : p.Valid)
     (values : p.SourceValues α) :
     p.liftValues (p.lowerValues valid values) = values := by
   funext i
   have transport (j : Fin n) (eq : j = i) :
-      cast (congrArg (fun k => (p.access (p.inverse.get k)).Value α) eq) (values j) = values i := by
+      cast (congrArg (fun k => (p.access (p.inverse k)).Value α) eq) (values j) = values i := by
     cases eq
     rfl
-  exact transport _ (valid.2.2.1 i).1
+  exact transport _ (valid.1.2.2.1 i).1
 
 /-- A value conversion contract. Heap allocation and ownership are not modeled. -/
 structure Codec (α β : Type) where
