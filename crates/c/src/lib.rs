@@ -15,8 +15,12 @@ use wit_bindgen_core::{
 };
 use wit_component::StringEncoding;
 
+/// The C bindings generator.
+///
+/// Exposed so that generators for languages that bridge to C (such as Lean)
+/// can reuse the generated C layer and query the names it chose.
 #[derive(Default)]
-struct C {
+pub struct C {
     src: Source,
     opts: Opts,
     h_includes: Vec<String>,
@@ -39,16 +43,30 @@ struct C {
     world_id: Option<WorldId>,
     dtor_funcs: HashMap<TypeId, String>,
     type_names: HashMap<TypeId, String>,
+    // Names given to each type, split by direction, since a type used by both
+    // an import and an export is defined twice in the C output.
+    import_type_names: HashMap<TypeId, String>,
+    export_type_names: HashMap<TypeId, String>,
     resources: HashMap<TypeId, ResourceInfo>,
+    /// Like `resources`, but not trimmed by `remove_types_redefined_by_exports`.
+    all_resources: HashMap<(TypeId, bool), ResourceInfo>,
     futures: IndexSet<TypeId>,
+    /// Prefix of the helper functions (`<prefix>_new`, `<prefix>_read`, ...)
+    /// generated for each future or stream type.
+    future_helpers: Vec<(TypeId, String)>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ResourceInfo {
     pub direction: Direction,
-    own: String,
-    borrow: String,
+    pub own: String,
+    pub borrow: String,
     drop_fn: String,
+    /// `<namespace>_<resource>`, the prefix of the helper functions such as
+    /// `<prefix>_drop_own` and, for exports, `<prefix>_new`.
+    pub prefix: String,
+    /// C type of the representation of an exported resource.
+    pub rep: String,
 }
 
 #[derive(Default, Debug, Eq, PartialEq, Clone, Copy)]
@@ -161,9 +179,80 @@ fn parse_rename(name: &str) -> Result<(String, String)> {
 
 impl Opts {
     pub fn build(&self) -> Box<dyn WorldGenerator> {
+        Box::new(self.build_generator())
+    }
+
+    /// Like `build`, but returns the concrete generator so that its naming
+    /// decisions can be inspected after generation.
+    pub fn build_generator(&self) -> C {
         let mut r = C::default();
         r.opts = self.clone();
-        Box::new(r)
+        r
+    }
+}
+
+impl C {
+    /// Returns the C typedef name used for `id` by imported (`in_import`) or
+    /// exported items. Exports fall back to the import name for types that are
+    /// shared rather than redefined.
+    pub fn type_name_of(&self, in_import: bool, id: TypeId) -> Option<&str> {
+        if in_import {
+            self.import_type_names.get(&id)
+        } else {
+            self.export_type_names
+                .get(&id)
+                .or_else(|| self.import_type_names.get(&id))
+        }
+        .map(|s| s.as_str())
+    }
+
+    /// The future and stream types with generated helper functions, with the
+    /// prefix of those helpers.
+    pub fn future_helpers(&self) -> &[(TypeId, String)] {
+        &self.future_helpers
+    }
+
+    /// Forces functions matching the `--sync` directive to be bound
+    /// synchronously.
+    pub fn push_sync(&mut self, directive: &str) {
+        self.opts.async_.push(directive);
+    }
+
+    /// Whether `func` is bound with the async ABI.
+    pub fn is_async(
+        &self,
+        resolve: &Resolve,
+        key: Option<&WorldKey>,
+        func: &Function,
+        is_import: bool,
+    ) -> bool {
+        self.opts
+            .async_
+            .clone()
+            .is_async(resolve, key, func, is_import)
+    }
+
+    /// The name of the world as used to prefix generated C identifiers.
+    pub fn world_name(&self) -> &str {
+        &self.world
+    }
+
+    /// Information about the (dealiased) resource `id`.
+    pub fn resource_info(&self, id: TypeId) -> Option<&ResourceInfo> {
+        self.all_resources
+            .get(&(id, false))
+            .or_else(|| self.all_resources.get(&(id, true)))
+    }
+
+    /// Like `resource_info`, for the import (`in_import`) or the export of a
+    /// resource that is both imported and exported.
+    pub fn resource_info_in(&self, in_import: bool, id: TypeId) -> Option<&ResourceInfo> {
+        self.all_resources.get(&(id, in_import))
+    }
+
+    /// Interfaces renamed with `--rename`.
+    pub fn renamed_interfaces(&self) -> &HashMap<WorldKey, String> {
+        &self.renamed_interfaces
     }
 }
 
@@ -1580,19 +1669,22 @@ void __wasm_export_{ns}_{snake}_dtor({ns}_{snake}_t* arg) {{
             ));
         }
 
-        self.r#gen.resources.insert(
-            id,
-            ResourceInfo {
-                own,
-                borrow,
-                direction: if self.in_import {
-                    Direction::Import
-                } else {
-                    Direction::Export
-                },
-                drop_fn,
+        let info = ResourceInfo {
+            own,
+            borrow,
+            direction: if self.in_import {
+                Direction::Import
+            } else {
+                Direction::Export
             },
-        );
+            drop_fn,
+            prefix: format!("{ns}_{snake}"),
+            rep: self.r#gen.type_names.get(&id).cloned().unwrap_or_default(),
+        };
+        self.r#gen
+            .all_resources
+            .insert((id, self.in_import), info.clone());
+        self.r#gen.resources.insert(id, info);
     }
 
     fn type_tuple(&mut self, id: TypeId, _name: &str, tuple: &Tuple, docs: &Docs) {
@@ -1950,6 +2042,15 @@ impl InterfaceGenerator<'_> {
         self.define_live_types(live);
     }
 
+    fn record_type_name(&mut self, ty: TypeId, name: &str) {
+        let names = if self.in_import {
+            &mut self.r#gen.import_type_names
+        } else {
+            &mut self.r#gen.export_type_names
+        };
+        names.insert(ty, name.to_string());
+    }
+
     fn define_live_types(&mut self, live: LiveTypes) {
         for ty in live.iter() {
             if self.r#gen.type_names.contains_key(&ty) {
@@ -1962,6 +2063,7 @@ impl InterfaceGenerator<'_> {
                     let typedef_name = format!("{}_{encoded}_t", self.owner_namespace(ty));
                     let prev = self.r#gen.type_names.insert(ty, typedef_name.clone());
                     assert!(prev.is_none());
+                    self.record_type_name(ty, &typedef_name);
 
                     self.define_type(name, ty)
                 }
@@ -1977,6 +2079,7 @@ impl InterfaceGenerator<'_> {
                         (false, format!("{namespace}_{encoded}_t"))
                     };
 
+                    self.record_type_name(ty, &name);
                     let prev = self.r#gen.type_names.insert(ty, name);
                     assert!(prev.is_none());
 
@@ -2909,8 +3012,10 @@ void {name}_return({return_ty}) {{
         if !self.r#gen.futures.insert(ty) {
             return;
         }
+        let type_id = ty;
         let ty = self.r#gen.type_name(&Type::Id(ty));
         let name = ty.strip_suffix("_t").unwrap();
+        self.r#gen.future_helpers.push((type_id, name.to_string()));
         let snake = self.r#gen.world.to_snake_case();
         let kind = match payload_for {
             PayloadFor::Future => "future",

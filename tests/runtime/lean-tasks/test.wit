@@ -1,0 +1,15 @@
+package test:tasks;
+
+interface to-test {
+  sum: func(n: u32) -> u64;
+}
+
+world test {
+  export to-test;
+}
+
+world runner {
+  import to-test;
+
+  export run: func();
+}

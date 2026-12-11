@@ -1,0 +1,26 @@
+//@ async = true
+package my:test;
+
+interface i {
+  record r {
+    a: string,
+    b: u32,
+  }
+
+  // More than four flat parameters are passed through memory.
+  many: async func(x: u32, y: string, z: r) -> u64;
+  one: async func(z: r) -> r;
+  text: async func(x: string) -> string;
+  nothing: async func();
+  scalar: async func(x: u32) -> u32;
+}
+
+world test {
+  export i;
+}
+
+world runner {
+  import i;
+
+  export run: async func();
+}

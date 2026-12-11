@@ -79,7 +79,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         # moonbit removed from language matrix for now - causing CI failures
-        lang: [c, rust, csharp, cpp, d]
+        lang: [c, rust, csharp, cpp, d, lean]
         exclude:
           # For now csharp doesn't work on macos, so exclude it from testing.
           - os: macos-latest
@@ -127,6 +127,51 @@ jobs:
         compiler: ldc-1.42
       if: matrix.lang == 'd'
 
+    # Lean needs the host toolchain (to emit C), Binaryen (to convert the
+    # exception handling to the format Wasmtime accepts) and a wasm build of
+    # the Lean runtime, which is built by the vcpkg port and found by the test
+    # harness in `crates/lean/tests/vcpkg/vcpkg_installed`.
+    - name: Install Lean
+      run: |
+        curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+        echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      if: matrix.lang == 'lean' && matrix.os != 'windows-latest'
+    - name: Install Lean (Windows)
+      run: |
+        Invoke-WebRequest -UseBasicParsing -Uri https://elan.lean-lang.org/elan-init.ps1 -OutFile elan-init.ps1
+        ./elan-init.ps1 -NoPrompt 1 -DefaultToolchain leanprover/lean4:v4.36.0
+        & "$env:USERPROFILE\.elan\bin\lean.exe" --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "$env:USERPROFILE\.elan\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      shell: powershell
+      if: matrix.lang == 'lean' && matrix.os == 'windows-latest'
+    - name: Install Binaryen
+      run: |
+        case "$RUNNER_OS" in
+          Linux) target=x86_64-linux; exe=wasm-opt ;;
+          macOS) target=arm64-macos; exe=wasm-opt ;;
+          Windows) target=x86_64-windows; exe=wasm-opt.exe ;;
+        esac
+        curl --fail --retry 5 --retry-all-errors -L https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-$target.tar.gz | tar xz -C .
+        "./binaryen-version_134.a/bin/$exe" --version
+        echo "WASM_OPT=$RUNNER_TEMP/binaryen-version_134.a/bin/$exe" >> $GITHUB_ENV
+      working-directory: ${{ runner.temp }}
+      if: matrix.lang == 'lean'
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/vcpkg/archives
+        key: vcpkg-lean4-wasi-${{ hashFiles('crates/lean/tests/vcpkg/**') }}
+      if: matrix.lang == 'lean'
+    - name: Build the wasm Lean runtime
+      run: |
+        export VCPKG_ROOT="$VCPKG_INSTALLATION_ROOT"
+        # CMake needs a Windows-style path.
+        if [ "$RUNNER_OS" = Windows ]; then export WASI_SDK_PATH="$(cygpath -m "$WASI_SDK_PATH")"; fi
+        "$VCPKG_ROOT/vcpkg" install --triplet wasm32-wasip2 \
+          --x-install-root=vcpkg_installed
+      working-directory: crates/lean/tests/vcpkg
+      if: matrix.lang == 'lean'
+
       # Hacky work-around for https://github.com/dotnet/runtime/issues/80619
     - run: dotnet new console -o /tmp/foo
       if: matrix.os != 'windows-latest' && matrix.lang == 'csharp'
@@ -147,12 +192,31 @@ jobs:
           --artifacts target/artifacts \
           --rust-wit-bindgen-path ./crates/guest-rust
 
+    - name: Check Lean ABI certificates
+      run: cargo test -p wit-bindgen-lean --test abi -- --include-ignored
+      if: matrix.lang == 'lean'
+
     # Run all runtime tests for this language, and also enable Rust & C in case
     # this language only implements either the runner or test component
     - run: |
         cargo run test --languages rust,c,${{ matrix.lang }} tests/runtime \
           --artifacts target/artifacts \
           --rust-wit-bindgen-path ./crates/guest-rust
+
+    # The threaded wasm32-wasip3 runtime, installed in its own root so that it
+    # doesn't replace the wasm32-wasip2 install.
+    - name: Run Lean threads test on wasm32-wasip3
+      run: |
+        export VCPKG_ROOT="$VCPKG_INSTALLATION_ROOT"
+        "$VCPKG_ROOT/vcpkg" install --triplet wasm32-wasip3 --x-install-root=/tmp/vcpkg_p3
+        cp -r /tmp/vcpkg_p3/wasm32-wasip3 vcpkg_installed/
+        printf '#!/bin/sh\nexec wasmtime -Wcomponent-model-async,component-model-threading -Sp3 "$@"\n' > /tmp/wasmtime-p3.sh
+        chmod +x /tmp/wasmtime-p3.sh
+        cd ../../../..
+        cargo run test --languages c,lean --c-target wasm32-wasip3 --runner /tmp/wasmtime-p3.sh \
+          tests/runtime/lean-tasks crates/lean/tests/threads tests/runtime/lean-abi --artifacts target/artifacts-p3
+      working-directory: crates/lean/tests/vcpkg
+      if: matrix.lang == 'lean' && matrix.os != 'windows-latest'
 
   test_unit:
     name: Crate Unit Tests
@@ -206,6 +270,7 @@ jobs:
     - run: cargo build --no-default-features --features csharp
     - run: cargo build --no-default-features --features markdown
     - run: cargo build --no-default-features --features moonbit
+    - run: cargo build --no-default-features --features lean
 
     # Feature combos of the `wit-bindgen` crate
     - run: cargo build --target wasm32-wasip1 -p wit-bindgen --no-default-features

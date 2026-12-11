@@ -82,6 +82,14 @@ enum Opt {
         #[clap(flatten)]
         args: Common,
     },
+    /// Generates bindings for Lean 4 guest modules.
+    #[cfg(feature = "lean")]
+    Lean {
+        #[clap(flatten)]
+        opts: wit_bindgen_lean::Opts,
+        #[clap(flatten)]
+        args: Common,
+    },
 
     // doc-comments are present on `wit_bindgen_test::Opts` for clap to use.
     Test {
@@ -161,6 +169,8 @@ fn main() -> Result<()> {
         Opt::Csharp { opts, args } => (opts.build(), args),
         #[cfg(feature = "d")]
         Opt::D { opts, args } => (opts.build(args.out_dir.as_ref()), args),
+        #[cfg(feature = "lean")]
+        Opt::Lean { opts, args } => (opts.build(), args),
         Opt::Test { opts } => return opts.run(std::env::args_os().nth(0).unwrap().as_ref()),
     };
 
