@@ -1527,6 +1527,7 @@ dependencies = [
  "wit-bindgen-moonbit",
  "wit-bindgen-rust",
  "wit-bindgen-test",
+ "wit-bindgen-zig",
  "wit-component",
 ]
 
@@ -1678,6 +1679,16 @@ dependencies = [
  "wit-bindgen-csharp",
  "wit-component",
  "wit-parser",
+]
+
+[[package]]
+name = "wit-bindgen-zig"
+version = "0.64.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "indexmap",
+ "wit-bindgen-core",
 ]
 
 [[package]]
