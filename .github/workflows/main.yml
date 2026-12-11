@@ -141,8 +141,8 @@ jobs:
 
     - name: Setup Zig (Windows)
       run: |
+        curl --retry 5 --retry-all-errors -sLO https://ziglang.org/download/0.16.0/zig-x86_64-windows-0.16.0.zip
         powershell -NoProfile -Command "Expand-Archive -Path zig-x86_64-windows-0.16.0.zip -DestinationPath ."
-        unzip -q zig-x86_64-windows-0.16.0.zip
         cygpath -w "$(pwd)/zig-x86_64-windows-0.16.0" >> $GITHUB_PATH
       if: matrix.lang == 'zig' && matrix.os == 'windows-latest'
 
