@@ -143,7 +143,7 @@ jobs:
       run: |
         curl --retry 5 --retry-all-errors -sLO https://ziglang.org/download/0.16.0/zig-x86_64-windows-0.16.0.zip
         unzip -q zig-x86_64-windows-0.16.0.zip
-        echo "$(pwd)/zig-x86_64-windows-0.16.0" >> $GITHUB_PATH
+        cygpath -w "$(pwd)/zig-x86_64-windows-0.16.0" >> $GITHUB_PATH
       if: matrix.lang == 'zig' && matrix.os == 'windows-latest'
 
       # Hacky work-around for https://github.com/dotnet/runtime/issues/80619
