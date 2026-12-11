@@ -24,11 +24,11 @@ pkg-fmt = "zip"
 workspace = true
 
 [workspace]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
 edition = "2024"
-version = "0.63.0"
+version = "0.64.1"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 repository = "https://github.com/bytecodealliance/wit-bindgen"
 rust-version = "1.88.0"
@@ -47,25 +47,25 @@ syn = { version = "3.0.5", features = ["printing"] }
 futures = "0.3.31"
 macro-string = "0.3.0"
 
-wat = "1.263.0"
-wasmparser = "0.263.0"
-wasm-encoder = "0.263.0"
-wasm-metadata = { version = "0.263.0", default-features = false }
-wit-parser = "0.263.0"
-wit-component = "0.263.0"
-wasm-compose = "0.263.0"
+wat = "1.264.0"
+wasmparser = "0.264.0"
+wasm-encoder = "0.264.0"
+wasm-metadata = { version = "0.264.0", default-features = false }
+wit-parser = "0.264.0"
+wit-component = "0.264.0"
+wasm-compose = "0.264.0"
 
-wit-bindgen-core = { path = 'crates/core', version = '0.63.0' }
-wit-bindgen-c = { path = 'crates/c', version = '0.63.0' }
-wit-bindgen-cpp = { path = 'crates/cpp', version = '0.63.0' }
-wit-bindgen-rust = { path = "crates/rust", version = "0.63.0" }
-wit-bindgen-csharp = { path = 'crates/csharp', version = '0.63.0' }
-wit-bindgen-markdown = { path = 'crates/markdown', version = '0.63.0' }
-wit-bindgen-moonbit = { path = 'crates/moonbit', version = '0.63.0' }
-wit-bindgen-go = { path = 'crates/go', version = '0.63.0' }
-wit-bindgen-d = { path = 'crates/d', version = '0.63.0' }
-wit-bindgen-zig = { path = 'crates/zig', version = '0.63.0' }
-wit-bindgen-test = { path = 'crates/test', version = '0.63.0' }
+wit-bindgen-core = { path = 'crates/core', version = '0.64.1' }
+wit-bindgen-c = { path = 'crates/c', version = '0.64.1' }
+wit-bindgen-cpp = { path = 'crates/cpp', version = '0.64.1' }
+wit-bindgen-rust = { path = "crates/rust", version = "0.64.1" }
+wit-bindgen-csharp = { path = 'crates/csharp', version = '0.64.1' }
+wit-bindgen-markdown = { path = 'crates/markdown', version = '0.64.1' }
+wit-bindgen-moonbit = { path = 'crates/moonbit', version = '0.64.1' }
+wit-bindgen-go = { path = 'crates/go', version = '0.64.1' }
+wit-bindgen-d = { path = 'crates/d', version = '0.64.1' }
+wit-bindgen-zig = { path = 'crates/zig', version = '0.64.1' }
+wit-bindgen-test = { path = 'crates/test', version = '0.64.1' }
 
 [workspace.lints.clippy]
 # The default set of lints in Clippy is viewed as "too noisy" right now so

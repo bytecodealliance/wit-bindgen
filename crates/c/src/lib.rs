@@ -25,6 +25,7 @@ struct C {
     return_pointer_area_align: Alignment,
     names: Ns,
     needs_string: bool,
+    needs_error_context: bool,
     needs_union_int32_float: bool,
     needs_union_float_int32: bool,
     needs_union_int64_double: bool,
@@ -196,7 +197,7 @@ impl WorldGenerator for C {
             .rename_world
             .clone()
             .unwrap_or_else(|| resolve.worlds[world].name.clone());
-        self.sizes.fill(resolve)?;
+        self.sizes.fill(resolve, world)?;
         self.world_id = Some(world);
 
         let mut interfaces = HashMap::new();
@@ -558,6 +559,45 @@ impl WorldGenerator for C {
             );
         }
 
+        if self.needs_error_context {
+            uwriteln!(
+                h_str,
+                "
+                typedef uint32_t {snake}_error_context_t;
+
+                // Creates an error-context with a debug message.
+                {snake}_error_context_t {snake}_error_context_new({snake}_string_t *message);
+                // Retrieves the debug message, which the caller must free.
+                void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret);
+                void {snake}_error_context_drop({snake}_error_context_t handle);"
+            );
+            uwriteln!(
+                c_str,
+                r#"
+// Error-context Helper Functions
+__attribute__((__import_module__("$root"), __import_name__("[error-context-new-utf8]")))
+extern uint32_t __error_context_new(uint8_t *ptr, size_t len);
+
+{snake}_error_context_t {snake}_error_context_new({snake}_string_t *message) {{
+    return __error_context_new((uint8_t *) message->ptr, message->len);
+}}
+
+__attribute__((__import_module__("$root"), __import_name__("[error-context-debug-message-utf8]")))
+extern void __error_context_debug_message(uint32_t handle, {snake}_string_t *ret);
+
+void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret) {{
+    __error_context_debug_message(handle, ret);
+}}
+
+__attribute__((__import_module__("$root"), __import_name__("[error-context-drop]")))
+extern void __error_context_drop(uint32_t handle);
+
+void {snake}_error_context_drop({snake}_error_context_t handle) {{
+    __error_context_drop(handle);
+}}"#
+            );
+        }
+
         if self.src.h_async.len() > 0 {
             uwriteln!(h_str, "\n// Async Helper Functions");
             h_str.push_str(&self.src.h_async);
@@ -685,7 +725,12 @@ impl C {
                 dst.push_str("string_t");
                 self.needs_string = true;
             }
-            Type::ErrorContext => dst.push_str("error_context"),
+            Type::ErrorContext => {
+                dst.push_str(&self.world.to_snake_case());
+                dst.push_str("_error_context_t");
+                self.needs_error_context = true;
+                self.needs_string = true;
+            }
             Type::Id(id) => {
                 if let Some(name) = self.type_names.get(id) {
                     dst.push_str(name);
@@ -783,31 +828,18 @@ extern void {snake}_thread_resume_later(uint32_t thread);
 
 __attribute__((__import_module__("$root"), __import_name__("[thread-suspend]")))
 extern uint32_t {snake}_thread_suspend(void);
-__attribute__((__import_module__("$root"), __import_name__("[cancellable][thread-suspend]")))
-extern uint32_t {snake}_thread_suspend_cancellable(void);
-
-__attribute__((__import_module__("$root"), __import_name__("[cancellable][thread-yield]")))
-extern uint32_t {snake}_thread_yield_cancellable(void);
 
 __attribute__((__import_module__("$root"), __import_name__("[thread-suspend-then-resume]")))
 extern uint32_t {snake}_thread_suspend_then_resume(uint32_t thread);
-__attribute__((__import_module__("$root"), __import_name__("[cancellable][thread-suspend-then-resume]")))
-extern uint32_t {snake}_thread_suspend_then_resume_cancellable(uint32_t thread);
 
 __attribute__((__import_module__("$root"), __import_name__("[thread-yield-then-resume]")))
 extern uint32_t {snake}_thread_yield_then_resume(uint32_t thread);
-__attribute__((__import_module__("$root"), __import_name__("[cancellable][thread-yield-then-resume]")))
-extern uint32_t {snake}_thread_yield_then_resume_cancellable(uint32_t thread);
 
 __attribute__((__import_module__("$root"), __import_name__("[thread-suspend-then-promote]")))
 extern uint32_t {snake}_thread_suspend_then_promote(uint32_t thread);
-__attribute__((__import_module__("$root"), __import_name__("[cancellable][thread-suspend-then-promote]")))
-extern uint32_t {snake}_thread_suspend_then_promote_cancellable(uint32_t thread);
 
 __attribute__((__import_module__("$root"), __import_name__("[thread-yield-then-promote]")))
 extern uint32_t {snake}_thread_yield_then_promote(uint32_t thread);
-__attribute__((__import_module__("$root"), __import_name__("[cancellable][thread-yield-then-promote]")))
-extern uint32_t {snake}_thread_yield_then_promote_cancellable(uint32_t thread);
             "#
         );
     }
@@ -1061,8 +1093,8 @@ fn is_prim_type_id(resolve: &Resolve, id: TypeId) -> bool {
         | TypeDefKind::Result(_)
         | TypeDefKind::Future(_)
         | TypeDefKind::Stream(_)
+        | TypeDefKind::FixedLengthList(..)
         | TypeDefKind::Unknown => false,
-        TypeDefKind::FixedLengthList(..) => todo!(),
         TypeDefKind::Map(key, value) => is_prim_type(resolve, key) && is_prim_type(resolve, value),
     }
 }
@@ -1082,7 +1114,7 @@ pub fn push_ty_name(resolve: &Resolve, ty: &Type, src: &mut String) {
         Type::F32 => src.push_str("f32"),
         Type::F64 => src.push_str("f64"),
         Type::String => src.push_str("string"),
-        Type::ErrorContext => todo!(),
+        Type::ErrorContext => src.push_str("error_context"),
         Type::Id(id) => {
             let ty = &resolve.types[*id];
             if let Some(name) = &ty.name {
@@ -1148,7 +1180,11 @@ pub fn push_ty_name(resolve: &Resolve, ty: &Type, src: &mut String) {
                     push_ty_name(resolve, &Type::Id(*resource), src);
                 }
                 TypeDefKind::Unknown => unreachable!(),
-                TypeDefKind::FixedLengthList(..) => todo!(),
+                TypeDefKind::FixedLengthList(ty, size) => {
+                    src.push_str("array_");
+                    push_ty_name(resolve, ty, src);
+                    src.push_str(&format!("_{size}"));
+                }
                 TypeDefKind::Map(key, value) => {
                     src.push_str("map_");
                     push_ty_name(resolve, key, src);
@@ -1314,7 +1350,6 @@ impl Return {
                 self.retptrs.push(*orig_ty);
                 return;
             }
-            Type::ErrorContext => todo!("return_single for error-context"),
             _ => {
                 self.scalar = Some(Scalar::Type(*orig_ty));
                 return;
@@ -1364,11 +1399,11 @@ impl Return {
             | TypeDefKind::Record(_)
             | TypeDefKind::List(_)
             | TypeDefKind::Map(..)
+            | TypeDefKind::FixedLengthList(..)
             | TypeDefKind::Variant(_) => {}
 
             TypeDefKind::Resource => todo!("return_single for resource"),
             TypeDefKind::Unknown => unreachable!(),
-            TypeDefKind::FixedLengthList(..) => todo!(),
         }
 
         self.retptrs.push(*orig_ty);
@@ -1717,13 +1752,18 @@ void __wasm_export_{ns}_{snake}_dtor({ns}_{snake}_t* arg) {{
 
     fn type_fixed_length_list(
         &mut self,
-        _id: TypeId,
+        id: TypeId,
         _name: &str,
-        _ty: &Type,
-        _size: u32,
-        _docs: &Docs,
+        ty: &Type,
+        size: u32,
+        docs: &Docs,
     ) {
-        todo!("named fixed-length list types are not yet supported in the C backend")
+        self.src.h_defs("\n");
+        self.docs(docs, SourceType::HDefs);
+        self.start_typedef_struct(id);
+        self.print_ty(SourceType::HDefs, ty);
+        uwriteln!(self.src.h_defs, " elems[{size}];");
+        self.finish_typedef_struct(id);
     }
 
     fn type_map(&mut self, id: TypeId, _name: &str, key: &Type, value: &Type, docs: &Docs) {
@@ -1849,14 +1889,14 @@ impl<'a> wit_bindgen_core::AnonymousTypeGenerator<'a> for InterfaceGenerator<'a>
         todo!("print_anonymous_type for type");
     }
 
-    fn anonymous_type_fixed_length_list(
-        &mut self,
-        _id: TypeId,
-        _ty: &Type,
-        _size: u32,
-        _docs: &Docs,
-    ) {
-        todo!("print_anonymous_type for fixed length list");
+    fn anonymous_type_fixed_length_list(&mut self, id: TypeId, ty: &Type, size: u32, _docs: &Docs) {
+        self.src.h_defs("\ntypedef ");
+        self.src.h_defs("struct {\n");
+        let ty = self.r#gen.type_name(ty);
+        uwriteln!(self.src.h_defs, "{ty} elems[{size}];");
+        self.src.h_defs("}");
+        self.src.h_defs(" ");
+        self.print_typedef_target(id);
     }
 
     fn anonymous_type_map(&mut self, id: TypeId, key: &Type, value: &Type, _docs: &Docs) {
@@ -2047,7 +2087,11 @@ impl InterfaceGenerator<'_> {
                 self.free(&Type::Id(*id), "*ptr");
             }
             TypeDefKind::Unknown => unreachable!(),
-            TypeDefKind::FixedLengthList(..) => todo!(),
+            TypeDefKind::FixedLengthList(t, size) => {
+                uwriteln!(self.src.c_helpers, "for (size_t i = 0; i < {size}; i++) {{");
+                self.free(t, "&ptr->elems[i]");
+                self.src.c_helpers("}\n");
+            }
             TypeDefKind::Map(key, value) => {
                 let entry_name = self.map_entry_typename(id);
                 self.src.c_helpers("size_t map_len = ptr->len;\n");
@@ -2095,7 +2139,11 @@ impl InterfaceGenerator<'_> {
             | Type::F32
             | Type::F64
             | Type::Char => {}
-            Type::ErrorContext => todo!("error context free"),
+            Type::ErrorContext => {
+                let snake = self.r#gen.world.to_snake_case();
+                self.src
+                    .c_helpers(&format!("{snake}_error_context_drop(*{expr});\n"));
+            }
         }
     }
 
@@ -2126,7 +2174,8 @@ impl InterfaceGenerator<'_> {
         } else {
             (AbiVariant::GuestImport, "")
         };
-        let sig = self.resolve.wasm_signature(variant, func);
+        let world = self.r#gen.world_id.unwrap();
+        let sig = self.resolve.wasm_signature(world, variant, func);
 
         self.src.c_fns("\n");
 
@@ -2223,6 +2272,7 @@ impl InterfaceGenerator<'_> {
         f.src.push_str(&optional_adapters);
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.r#gen.world_id.unwrap(),
             AbiVariant::GuestImport,
             LiftLower::LowerArgsLiftResults,
             func,
@@ -2265,7 +2315,13 @@ impl InterfaceGenerator<'_> {
             let mut f = FunctionBindgen::new(self, c_sig.clone(), "INVALID");
             for (i, Param { ty, .. }) in func.params.iter().enumerate() {
                 let param = &c_sig.params[i].1;
-                params.extend(abi::lower_flat(f.r#gen.resolve, &mut f, param.clone(), ty));
+                params.extend(abi::lower_flat(
+                    f.r#gen.resolve,
+                    f.r#gen.r#gen.world_id.unwrap(),
+                    &mut f,
+                    param.clone(),
+                    ty,
+                ));
             }
             f.r#gen.src.c_adapters.push_str(&f.src);
         }
@@ -2293,7 +2349,9 @@ impl InterfaceGenerator<'_> {
             (AbiVariant::GuestExport, "")
         };
 
-        let sig = self.resolve.wasm_signature(variant, func);
+        let sig = self
+            .resolve
+            .wasm_signature(self.r#gen.world_id.unwrap(), variant, func);
 
         self.src.c_fns("\n");
 
@@ -2338,6 +2396,7 @@ impl InterfaceGenerator<'_> {
         // Perform all lifting/lowering and append it to our src.
         abi::call(
             f.r#gen.resolve,
+            f.r#gen.r#gen.world_id.unwrap(),
             variant,
             LiftLower::LiftArgsLowerResults,
             func,
@@ -2432,7 +2491,12 @@ void {name}_return({return_ty}) {{
 
             let mut f = FunctionBindgen::new(self, c_sig, &import_name);
             f.params = params;
-            abi::post_return(f.r#gen.resolve, func, &mut f);
+            abi::post_return(
+                f.r#gen.resolve,
+                f.r#gen.r#gen.world_id.unwrap(),
+                func,
+                &mut f,
+            );
             let FunctionBindgen { src, .. } = f;
             self.src.c_fns(&src);
             self.src.c_fns("}\n");
@@ -2778,7 +2842,7 @@ void {name}_return({return_ty}) {{
                 TypeDefKind::Type(ty) => self.contains_droppable_borrow(ty),
 
                 TypeDefKind::Unknown => false,
-                TypeDefKind::FixedLengthList(..) => todo!(),
+                TypeDefKind::FixedLengthList(ty, _) => self.contains_droppable_borrow(ty),
                 TypeDefKind::Map(key, value) => {
                     self.contains_droppable_borrow(key) || self.contains_droppable_borrow(value)
                 }
@@ -3689,6 +3753,61 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 ));
             }
 
+            Instruction::FixedLengthListLower { size, .. } => {
+                for i in 0..*size {
+                    results.push(format!("({}).elems[{i}]", operands[0]));
+                }
+            }
+            Instruction::FixedLengthListLift { id, .. } => {
+                let name = self.r#gen.r#gen.type_name(&Type::Id(*id));
+                results.push(format!("({name}) {{ {{ {} }} }}", operands.join(", ")));
+            }
+            Instruction::FixedLengthListLowerToMemory { element, size, id } => {
+                let (body, results) = self.blocks.pop().unwrap();
+                assert!(results.is_empty());
+                let name = self.r#gen.r#gen.type_name(&Type::Id(*id));
+                let elem_name = self.r#gen.r#gen.type_name(element);
+                let array = self.locals.tmp("array");
+                let addr = self.locals.tmp("addr");
+                let i = self.locals.tmp("i");
+                let elem_size = self.r#gen.r#gen.sizes.size(element);
+                uwriteln!(self.src, "{{");
+                uwriteln!(self.src, "{name} {array} = {};", operands[0]);
+                uwriteln!(self.src, "uint8_t *{addr} = (uint8_t *) ({});", operands[1]);
+                uwriteln!(self.src, "for (size_t {i} = 0; {i} < {size}; {i}++) {{");
+                uwriteln!(self.src, "{elem_name} e = {array}.elems[{i}];");
+                uwriteln!(
+                    self.src,
+                    "uint8_t *base = {addr} + {i} * {};",
+                    elem_size.format(POINTER_SIZE_EXPRESSION)
+                );
+                uwriteln!(self.src, "(void) e;\n(void) base;");
+                uwrite!(self.src, "{body}");
+                uwriteln!(self.src, "}}\n}}");
+            }
+            Instruction::FixedLengthListLiftFromMemory { element, size, id } => {
+                let (body, block_results) = self.blocks.pop().unwrap();
+                let name = self.r#gen.r#gen.type_name(&Type::Id(*id));
+                let array = self.locals.tmp("array");
+                let addr = self.locals.tmp("addr");
+                let i = self.locals.tmp("i");
+                let elem_size = self.r#gen.r#gen.sizes.size(element);
+                uwriteln!(self.src, "{name} {array};");
+                uwriteln!(self.src, "{{");
+                uwriteln!(self.src, "uint8_t *{addr} = (uint8_t *) ({});", operands[0]);
+                uwriteln!(self.src, "for (size_t {i} = 0; {i} < {size}; {i}++) {{");
+                uwriteln!(
+                    self.src,
+                    "uint8_t *base = {addr} + {i} * {};",
+                    elem_size.format(POINTER_SIZE_EXPRESSION)
+                );
+                uwriteln!(self.src, "(void) base;");
+                uwrite!(self.src, "{body}");
+                uwriteln!(self.src, "{array}.elems[{i}] = {};", block_results[0]);
+                uwriteln!(self.src, "}}\n}}");
+                results.push(array);
+            }
+
             Instruction::IterElem { .. } => results.push("e".to_string()),
             Instruction::IterMapKey { .. } => results.push("map_key".to_string()),
             Instruction::IterMapValue { .. } => results.push("map_value".to_string()),
@@ -4074,6 +4193,12 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 };
             }
 
+            Instruction::ErrorContextLift { .. } => {
+                results.push(format!("((uint32_t) {})", operands[0]));
+            }
+            Instruction::ErrorContextLower { .. } => {
+                results.push(format!("((int32_t) {})", operands[0]));
+            }
             Instruction::FutureLift { .. } => {
                 results.push(format!("((uint32_t) {})", operands[0]));
             }
@@ -4199,12 +4324,12 @@ pub fn is_arg_by_pointer(resolve: &Resolve, ty: &Type) -> bool {
             TypeDefKind::Tuple(_)
             | TypeDefKind::Record(_)
             | TypeDefKind::List(_)
+            | TypeDefKind::FixedLengthList(..)
             | TypeDefKind::Map(..) => true,
             TypeDefKind::Future(_) => false,
             TypeDefKind::Stream(_) => false,
             TypeDefKind::Resource => todo!("is_arg_by_pointer for resource"),
             TypeDefKind::Unknown => unreachable!(),
-            TypeDefKind::FixedLengthList(..) => todo!(),
         },
         Type::String => true,
         _ => false,

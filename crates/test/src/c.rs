@@ -53,11 +53,11 @@ impl LanguageMethods for C {
     fn should_fail_verify(
         &self,
         _runner: &Runner,
-        name: &str,
-        config: &crate::config::WitConfig,
+        _name: &str,
+        _config: &crate::config::WitConfig,
         _args: &[String],
     ) -> bool {
-        config.error_context || name.starts_with("named-fixed-length-list.wit")
+        false
     }
 
     fn codegen_test_variants(&self) -> &[(&str, &[&str])] {

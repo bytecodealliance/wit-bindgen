@@ -217,6 +217,55 @@ mod retyped_list {
     });
 }
 
+/// Structurally equal types that are distinct Rust types (types aren't merged)
+/// each get their own stream/future payload impl, also nested in other types.
+#[allow(unused, reason = "testing codegen, not functionality")]
+mod distinct_payloads {
+    wit_bindgen::generate!({
+        inline: r#"
+        package test:distinct-payloads;
+
+        interface a {
+            record point { x: u32 }
+            enum color { red, green }
+        }
+
+        interface b {
+            record point { x: u32 }
+            enum color { red, green }
+        }
+
+        interface api {
+            use a.{point, color};
+            use b.{point as point2, color as color2};
+            f: func(
+                p: future<point>, p2: future<point2>,
+                op: stream<option<point>>, op2: stream<option<point2>>,
+                c: future<color>, c2: future<color2>,
+            );
+        }
+
+        world test {
+            import api;
+        }
+        "#,
+        generate_all,
+    });
+
+    use test::distinct_payloads::{a, api, b};
+
+    fn call() {
+        api::f(
+            wit_future::new(|| a::Point { x: 0 }).1,
+            wit_future::new(|| b::Point { x: 0 }).1,
+            wit_stream::new::<Option<a::Point>>().1,
+            wit_stream::new::<Option<b::Point>>().1,
+            wit_future::new(|| a::Color::Red).1,
+            wit_future::new(|| b::Color::Red).1,
+        );
+    }
+}
+
 #[allow(unused, reason = "testing codegen, not functionality")]
 mod owning_method_chaining {
     wit_bindgen::generate!({

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use heck::*;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::mem::{replace, take};
 use std::path::PathBuf;
 use wit_bindgen_core::{
@@ -25,7 +25,6 @@ struct D {
     root_pkg: String,
     common_module: String,
 
-    used_interfaces: HashSet<(WorldKey, InterfaceId)>,
     export_stubs: Vec<String>,
 
     interface_imports: Vec<String>,
@@ -50,7 +49,6 @@ struct D {
 struct InterfaceFQNSet {
     import: Option<String>,
     export: Option<String>,
-    common: Option<String>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -303,7 +301,7 @@ fn get_interface_fqn(
     interface_id: &WorldKey,
     world_fqn: &str,
     resolve: &Resolve,
-    direction: Option<Direction>,
+    direction: Direction,
 ) -> String {
     match interface_id {
         WorldKey::Name(name) => {
@@ -311,11 +309,8 @@ fn get_interface_fqn(
                 "{}.{}.{}",
                 world_fqn,
                 match direction {
-                    None => panic!(
-                        "Inline interfaces can only generate `import` or `export` module variant"
-                    ),
-                    Some(Direction::Import) => "imports",
-                    Some(Direction::Export) => "exports",
+                    Direction::Import => "imports",
+                    Direction::Export => "exports",
                 },
                 escape_d_identifier(&name.to_snake_case())
             )
@@ -328,9 +323,8 @@ fn get_interface_fqn(
                 get_package_fqn(root_pkg, iface.package.unwrap(), resolve),
                 escape_d_identifier(&iface.name.as_ref().unwrap().to_snake_case()),
                 match direction {
-                    None => "common",
-                    Some(Direction::Import) => "imports",
-                    Some(Direction::Export) => "exports",
+                    Direction::Import => "imports",
+                    Direction::Export => "exports",
                 },
             )
         }
@@ -350,12 +344,12 @@ impl D {
     fn interface<'a>(
         &'a mut self,
         resolve: &'a Resolve,
-        direction: Option<Direction>,
+        direction: Direction,
         name: Option<&'a WorldKey>,
         wasm_import_module: Option<&'a str>,
     ) -> Result<DInterfaceGenerator<'a>> {
         let mut sizes = SizeAlign::default();
-        sizes.fill(resolve)?;
+        sizes.fill(resolve, self.world_id.unwrap())?;
 
         Ok(DInterfaceGenerator {
             src: Source::default(),
@@ -376,21 +370,16 @@ impl D {
         })
     }
 
-    fn lookup_interface_fqn(&self, id: InterfaceId, direction: Option<Direction>) -> Option<&str> {
+    fn lookup_interface_fqn(&self, id: InterfaceId, direction: Direction) -> Option<&str> {
         let all_fqns = &self.interface_fqns[&id];
         match direction {
-            None => all_fqns.common.as_deref(),
-            Some(Direction::Import) => all_fqns.import.as_deref(),
-            Some(Direction::Export) => all_fqns.export.as_deref(),
+            Direction::Import => all_fqns.import.as_deref(),
+            Direction::Export => all_fqns.export.as_deref(),
         }
     }
 }
 
 impl WorldGenerator for D {
-    fn uses_nominal_type_ids(&self) -> bool {
-        false
-    }
-
     fn preprocess(&mut self, resolve: &Resolve, world_id: WorldId) -> Result<()> {
         self.root_pkg = self.opts.root_package.as_deref().unwrap_or("wit").into();
         self.common_module = format!("{}.common", self.root_pkg);
@@ -404,39 +393,16 @@ impl WorldGenerator for D {
         for (name, import) in world.imports.iter() {
             match import {
                 WorldItem::Interface { id, .. } => {
-                    let fqns = self.interface_fqns.entry(*id).or_insert_with(|| {
-                        let mut result = InterfaceFQNSet::default();
-
-                        match name {
-                            WorldKey::Interface(_) => {
-                                result.common = Some(get_interface_fqn(
-                                    &self.root_pkg,
-                                    &name,
-                                    &self.world_fqn,
-                                    resolve,
-                                    None,
-                                ));
-                            }
-                            WorldKey::Name(_) => {
-                                // For anonymous/inline imports, the common types are in the same file as the imports
-                                result.common = Some(get_interface_fqn(
-                                    &self.root_pkg,
-                                    &name,
-                                    &self.world_fqn,
-                                    resolve,
-                                    Some(Direction::Import),
-                                ));
-                            }
-                        }
-
-                        result
-                    });
+                    let fqns = self
+                        .interface_fqns
+                        .entry(*id)
+                        .or_insert_with(InterfaceFQNSet::default);
                     (*fqns).import = Some(get_interface_fqn(
                         &self.root_pkg,
                         &name,
                         &self.world_fqn,
                         resolve,
-                        Some(Direction::Import),
+                        Direction::Import,
                     ))
                 }
                 _ => {}
@@ -446,39 +412,16 @@ impl WorldGenerator for D {
         for (name, export) in world.exports.iter() {
             match export {
                 WorldItem::Interface { id, .. } => {
-                    let fqns = self.interface_fqns.entry(*id).or_insert_with(|| {
-                        let mut result = InterfaceFQNSet::default();
-
-                        match name {
-                            WorldKey::Interface(_) => {
-                                result.common = Some(get_interface_fqn(
-                                    &self.root_pkg,
-                                    &name,
-                                    &self.world_fqn,
-                                    resolve,
-                                    None,
-                                ));
-                            }
-                            WorldKey::Name(_) => {
-                                // For anonymous/inline exports, the common types are in the same file as the exports
-                                result.common = Some(get_interface_fqn(
-                                    &self.root_pkg,
-                                    &name,
-                                    &self.world_fqn,
-                                    resolve,
-                                    Some(Direction::Export),
-                                ));
-                            }
-                        }
-
-                        result
-                    });
+                    let fqns = self
+                        .interface_fqns
+                        .entry(*id)
+                        .or_insert_with(InterfaceFQNSet::default);
                     (*fqns).export = Some(get_interface_fqn(
                         &self.root_pkg,
                         &name,
                         &self.world_fqn,
                         resolve,
-                        Some(Direction::Export),
+                        Direction::Export,
                     ))
                 }
                 _ => {}
@@ -495,8 +438,6 @@ impl WorldGenerator for D {
         id: InterfaceId,
         files: &mut Files,
     ) -> Result<()> {
-        self.used_interfaces.insert((name.clone(), id));
-
         self.cur_interface = Some(id);
 
         let fqn = self.interface_fqns[&id].import.as_ref().unwrap().clone();
@@ -506,22 +447,13 @@ impl WorldGenerator for D {
         let wasm_import_module = resolve.name_world_key(name);
         let mut r#gen = self.interface(
             resolve,
-            Some(Direction::Import),
+            Direction::Import,
             Some(name),
             Some(&wasm_import_module),
         )?;
         r#gen.fqn = &fqn;
         r#gen.interface = Some(id);
         r#gen.prologue();
-
-        if let WorldKey::Name(_) = name {
-            // We have an inline interface imported in a world.
-            // Emit the "common" types as well
-
-            r#gen.direction = None;
-            r#gen.types(id);
-            r#gen.direction = Some(Direction::Import);
-        }
 
         r#gen.types(id);
 
@@ -559,7 +491,7 @@ impl WorldGenerator for D {
         _files: &mut Files,
     ) -> Result<()> {
         let fqn = self.world_fqn.clone();
-        let mut r#gen = self.interface(resolve, Some(Direction::Import), None, Some("$root"))?;
+        let mut r#gen = self.interface(resolve, Direction::Import, None, Some("$root"))?;
         r#gen.fqn = &fqn;
 
         for (name, id) in types.iter() {
@@ -578,7 +510,7 @@ impl WorldGenerator for D {
         _files: &mut Files,
     ) -> Result<()> {
         let fqn = self.world_fqn.clone();
-        let mut r#gen = self.interface(resolve, Some(Direction::Import), None, Some("$root"))?;
+        let mut r#gen = self.interface(resolve, Direction::Import, None, Some("$root"))?;
         r#gen.fqn = &fqn;
 
         for (_name, func) in funcs {
@@ -596,8 +528,6 @@ impl WorldGenerator for D {
         id: InterfaceId,
         files: &mut Files,
     ) -> Result<()> {
-        self.used_interfaces.insert((name.clone(), id));
-
         self.cur_interface = Some(id);
 
         let fqn = self.interface_fqns[&id].export.as_ref().unwrap().clone();
@@ -609,22 +539,13 @@ impl WorldGenerator for D {
 
         let mut r#gen = self.interface(
             resolve,
-            Some(Direction::Export),
+            Direction::Export,
             Some(name),
             Some(&wasm_import_module),
         )?;
         r#gen.fqn = &fqn;
         r#gen.interface = Some(id);
         r#gen.prologue();
-
-        if let WorldKey::Name(_) = name {
-            // We have an inline interface exported in a world.
-            // Emit the "common" types as well
-
-            r#gen.direction = None;
-            r#gen.types(id);
-            r#gen.direction = Some(Direction::Export);
-        }
 
         r#gen.types(id);
 
@@ -767,7 +688,7 @@ impl WorldGenerator for D {
         _files: &mut Files,
     ) -> Result<()> {
         let fqn = self.world_fqn.clone();
-        let mut r#gen = self.interface(resolve, Some(Direction::Export), None, Some("$root"))?;
+        let mut r#gen = self.interface(resolve, Direction::Export, None, Some("$root"))?;
         r#gen.fqn = &fqn;
 
         for (_name, func) in funcs {
@@ -800,29 +721,6 @@ impl WorldGenerator for D {
     }
 
     fn finish(&mut self, resolve: &Resolve, world_id: WorldId, files: &mut Files) -> Result<()> {
-        for (name, id) in take(&mut self.used_interfaces) {
-            if let WorldKey::Interface(_) = name {
-                let fqn = self.interface_fqns[&id].common.as_ref().unwrap().clone();
-
-                let wasm_import_module = resolve.name_world_key(&name);
-                let mut r#gen =
-                    self.interface(resolve, None, Some(&name), Some(&wasm_import_module))?;
-                r#gen.fqn = &fqn;
-                r#gen.interface = Some(id);
-                r#gen.prologue();
-                r#gen.types(id);
-
-                let mut interface_filepath = PathBuf::from_iter(
-                    ["wit"]
-                        .into_iter()
-                        .chain(fqn.split(".").skip(r#gen.r#gen.root_pkg.split(".").count())),
-                );
-                interface_filepath.set_extension("d");
-
-                files.push(interface_filepath.to_str().unwrap(), r#gen.src.as_bytes());
-            }
-        }
-
         let mut world_src = Source::default();
 
         let world = &resolve.worlds[world_id];
@@ -996,7 +894,7 @@ struct DInterfaceGenerator<'a> {
     src: Source,
     stub_src: Source,
     stubs: Vec<String>,
-    direction: Option<Direction>,
+    direction: Direction,
     r#gen: &'a mut D,
     resolve: &'a Resolve,
     interface: Option<InterfaceId>,
@@ -1014,9 +912,7 @@ impl<'a> DInterfaceGenerator<'a> {
     fn scoped_type_name(&self, id: TypeId, from_module_fqn: &str) -> String {
         let ty = &self.resolve.types[id];
 
-        let owner_fqn = self
-            .type_owner_fqn(&ty.owner, self.r#gen.types.get(id).has_resource)
-            .unwrap();
+        let owner_fqn = self.type_owner_fqn(&ty.owner).unwrap();
 
         let upper_name = ty.name.as_ref().unwrap().to_upper_camel_case();
         let escaped_name = escape_d_identifier(&upper_name);
@@ -1110,28 +1006,20 @@ impl<'a> DInterfaceGenerator<'a> {
         }
     }
 
-    fn type_owner_fqn(&self, owner: &TypeOwner, imports_instead_of_common: bool) -> Option<&str> {
+    fn type_owner_fqn(&self, owner: &TypeOwner) -> Option<&str> {
         match &owner {
             TypeOwner::None => None,
             TypeOwner::Interface(interface_id) => match self.direction {
-                Some(_) => self
+                Direction::Import => self
                     .r#gen
-                    .lookup_interface_fqn(*interface_id, self.direction)
+                    .lookup_interface_fqn(*interface_id, Direction::Import),
+                Direction::Export => self
+                    .r#gen
+                    .lookup_interface_fqn(*interface_id, Direction::Export)
                     .or_else(|| {
-                        if !imports_instead_of_common || self.direction != Some(Direction::Import) {
-                            self.r#gen.lookup_interface_fqn(
-                                *interface_id,
-                                if imports_instead_of_common {
-                                    Some(Direction::Import)
-                                } else {
-                                    None
-                                },
-                            )
-                        } else {
-                            None
-                        }
+                        self.r#gen
+                            .lookup_interface_fqn(*interface_id, Direction::Import)
                     }),
-                None => self.r#gen.lookup_interface_fqn(*interface_id, None),
             },
             TypeOwner::World(world_id) => {
                 if *world_id != self.r#gen.world_id.unwrap() {
@@ -1158,14 +1046,6 @@ impl<'a> DInterfaceGenerator<'a> {
 
         self.src
             .push_str(&format!("\nimport {};\n\n", self.r#gen.common_module));
-        if self.direction.is_some()
-            && let Some(WorldKey::Interface(_)) = self.name
-        {
-            self.src.push_str("public import ");
-            self.src
-                .push_str(self.r#gen.lookup_interface_fqn(id, None).unwrap());
-            self.src.push_str(";\n\n");
-        }
 
         let mut deps = BTreeSet::new();
 
@@ -1174,44 +1054,21 @@ impl<'a> DInterfaceGenerator<'a> {
         }
 
         for dep_id in deps {
-            let common_fqn = self.r#gen.lookup_interface_fqn(dep_id, None).unwrap();
-            let directional_fqn = self.r#gen.lookup_interface_fqn(dep_id, self.direction);
+            if let Some(fqn) = self.r#gen.lookup_interface_fqn(dep_id, self.direction) {
+                self.src.push_str(&format!("static import {fqn};\n"));
+            };
 
-            if let Some(WorldKey::Interface(_)) = self.name {
-                self.src.push_str(&format!(
-                    "static import {};\n",
-                    match self.direction {
-                        Some(_) => directional_fqn.unwrap_or(common_fqn),
-                        None => common_fqn,
-                    }
-                ));
-
-                if self.direction == Some(Direction::Export) {
-                    if let Some(import_fqn) = self
-                        .r#gen
-                        .lookup_interface_fqn(dep_id, Some(Direction::Import))
-                    {
-                        self.src.push_str("static import ");
-                        self.src.push_str(import_fqn);
-                        self.src.push_str(";\n");
-                    }
+            if self.direction == Direction::Export {
+                if let Some(import_fqn) = self.r#gen.lookup_interface_fqn(dep_id, Direction::Import)
+                {
+                    self.src.push_str("static import ");
+                    self.src.push_str(import_fqn);
+                    self.src.push_str(";\n");
                 }
-            } else {
-                self.src.push_str(&format!("static import {common_fqn};\n"));
-
-                if let Some(fqn) = directional_fqn {
-                    self.src.push_str(&format!("static import {fqn};\n"));
-                };
             }
         }
         self.src.push_str("\n");
         self.src.push_str(&format!("package ({}) void __wit_bindgen_component_type_force_link() pure @nogc nothrow => imported!\"{}\".__wit_bindgen_component_type_force_link();\n", self.r#gen.root_pkg, self.r#gen.world_fqn));
-    }
-
-    fn type_is_direction_sensitive(&self, id: TypeId) -> bool {
-        let type_info = &self.r#gen.types.get(id);
-
-        type_info.has_resource
     }
 
     fn param_qualifier_for_type(&self, param_type: &Type) -> String {
@@ -1227,8 +1084,7 @@ impl<'a> DInterfaceGenerator<'a> {
                 }
                 TypeDefKind::Type(r#type) => self.param_qualifier_for_type(r#type),
                 _ => {
-                    if matches!(self.direction, Some(Direction::Export))
-                        && self.r#gen.types.get(*id).has_resource
+                    if self.direction == Direction::Export && self.r#gen.types.get(*id).has_resource
                     {
                         "scope ref ".to_owned()
                     } else {
@@ -1278,8 +1134,8 @@ impl<'a> DInterfaceGenerator<'a> {
         let lower_name = split_name.to_lower_camel_case();
         let escaped_name = if let FunctionKind::Constructor(_) = &func.kind {
             match self.direction {
-                Some(Direction::Import) => "makeNew",
-                _ => "constructor",
+                Direction::Import => "makeNew",
+                Direction::Export => "constructor",
             }
         } else {
             escape_d_identifier(&lower_name)
@@ -1337,9 +1193,10 @@ impl<'a> DInterfaceGenerator<'a> {
             }
         }
 
+        let world = self.r#gen.world_id.unwrap();
         let wasm_sig = self
             .resolve
-            .wasm_signature(abi::AbiVariant::GuestImport, func);
+            .wasm_signature(world, abi::AbiVariant::GuestImport, func);
 
         let d_sig = self.get_d_signature(func);
 
@@ -1373,6 +1230,7 @@ impl<'a> DInterfaceGenerator<'a> {
         let mut f = FunctionBindgen::new(self, &params);
         abi::call(
             f.r#gen.resolve,
+            world,
             abi::AbiVariant::GuestImport,
             abi::LiftLower::LowerArgsLiftResults,
             func,
@@ -1450,9 +1308,10 @@ impl<'a> DInterfaceGenerator<'a> {
             }
         }
 
+        let world = self.r#gen.world_id.unwrap();
         let wasm_sig = self
             .resolve
-            .wasm_signature(abi::AbiVariant::GuestExport, func);
+            .wasm_signature(world, abi::AbiVariant::GuestExport, func);
 
         let d_sig = self.get_d_signature(func);
 
@@ -1585,6 +1444,7 @@ impl<'a> DInterfaceGenerator<'a> {
         let mut f = FunctionBindgen::new(self, &params);
         abi::call(
             f.r#gen.resolve,
+            world,
             abi::AbiVariant::GuestExport,
             abi::LiftLower::LiftArgsLowerResults,
             func,
@@ -1657,7 +1517,7 @@ impl<'a> DInterfaceGenerator<'a> {
             ));
 
             let mut f = FunctionBindgen::new(self, &params);
-            abi::post_return(f.r#gen.resolve, func, &mut f);
+            abi::post_return(f.r#gen.resolve, world, func, &mut f);
 
             let ret_area_decl = f.emit_ret_area_if_needed();
 
@@ -1722,23 +1582,12 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
     fn resolve(&self) -> &'a Resolve {
         self.resolve
     }
-
-    // Override `types` to filter by `self.direction`
-    fn types(&mut self, iface: InterfaceId) {
-        let iface = &self.resolve().interfaces[iface];
-        for (name, id) in iface.types.iter() {
-            if self.direction.is_some() == self.type_is_direction_sensitive(*id) {
-                self.define_type(name, *id);
-            }
-        }
-    }
-
     fn type_record(&mut self, id: TypeId, name: &str, record: &Record, docs: &Docs) {
         let upper_name = name.to_upper_camel_case();
         let escaped_name = escape_d_identifier(&upper_name);
 
         let owner_fqn = self
-            .type_owner_fqn(&self.resolve.types[id].owner, false)
+            .type_owner_fqn(&self.resolve.types[id].owner)
             .unwrap()
             .to_string();
 
@@ -1815,8 +1664,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
         let ty = &self.resolve.types[id];
 
         match self.direction {
-            None => panic!("Resources can only be generated for imports, or exports. Not common."),
-            Some(Direction::Import) => {
+            Direction::Import => {
                 self.src.push_str("\n");
                 self.src.push_str(&format_docs(&docs));
 
@@ -1989,7 +1837,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
                 self.src.push_str("}\n");
                 self.src.push_str("}\n");
             }
-            Some(Direction::Export) => match ty.owner {
+            Direction::Export => match ty.owner {
                 TypeOwner::Interface(owner_id) => {
                     if let Some(cur_interface) = self.interface
                         && cur_interface == owner_id
@@ -2134,9 +1982,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
         self.src.push_str("\n");
         self.src.push_str(&format_docs(&docs));
 
-        let owner_fqn = self
-            .type_owner_fqn(&self.resolve.types[id].owner, false)
-            .unwrap();
+        let owner_fqn = self.type_owner_fqn(&self.resolve.types[id].owner).unwrap();
         self.src.push_str(&format!(
             "alias {escaped_name} = Tuple!({});",
             tuple
@@ -2193,7 +2039,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
         };
 
         let owner_fqn = self
-            .type_owner_fqn(&self.resolve.types[id].owner, false)
+            .type_owner_fqn(&self.resolve.types[id].owner)
             .unwrap()
             .to_string();
 
@@ -2339,9 +2185,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
         self.src.push_str("\n");
         self.src.push_str(&format_docs(&docs));
 
-        let owner_fqn = self
-            .type_owner_fqn(&self.resolve.types[id].owner, false)
-            .unwrap();
+        let owner_fqn = self.type_owner_fqn(&self.resolve.types[id].owner).unwrap();
         self.src.push_str(&format!(
             "alias {escaped_name} = Option!({});",
             self.type_name(payload, owner_fqn)
@@ -2355,9 +2199,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
         self.src.push_str("\n");
         self.src.push_str(&format_docs(&docs));
 
-        let owner_fqn = self
-            .type_owner_fqn(&self.resolve.types[id].owner, false)
-            .unwrap();
+        let owner_fqn = self.type_owner_fqn(&self.resolve.types[id].owner).unwrap();
         self.src.push_str(&format!(
             "alias {escaped_name} = Result!({}, {});",
             self.optional_type_name(result.ok.as_ref(), owner_fqn),
@@ -2408,8 +2250,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
 
         let typename = self.type_name(
             alias_ty,
-            self.type_owner_fqn(&self.resolve.types[id].owner, false)
-                .unwrap(),
+            self.type_owner_fqn(&self.resolve.types[id].owner).unwrap(),
         );
 
         self.src
@@ -2423,9 +2264,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
         self.src.push_str("\n");
         self.src.push_str(&format_docs(&docs));
 
-        let owner_fqn = self
-            .type_owner_fqn(&self.resolve.types[id].owner, false)
-            .unwrap();
+        let owner_fqn = self.type_owner_fqn(&self.resolve.types[id].owner).unwrap();
         self.src.push_str(&format!(
             "alias {escaped_name} = WitList!({});",
             self.type_name(ty, owner_fqn)
@@ -2446,9 +2285,7 @@ impl<'a> InterfaceGenerator<'a> for DInterfaceGenerator<'a> {
         self.src.push_str("\n");
         self.src.push_str(&format_docs(&docs));
 
-        let owner_fqn = self
-            .type_owner_fqn(&self.resolve.types[id].owner, false)
-            .unwrap();
+        let owner_fqn = self.type_owner_fqn(&self.resolve.types[id].owner).unwrap();
         self.src.push_str(&format!(
             "alias {escaped_name} = {}[{size}];",
             self.type_name(ty, owner_fqn)
@@ -2580,15 +2417,12 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
     fn emit_ret_area_if_needed(&self) -> String {
         if !self.return_pointer_area_size.is_empty() {
             match self.r#gen.direction {
-                Some(Direction::Import) => format!(
+                Direction::Import => format!(
                     "align({}) void[{}] _retArea = void;\n",
                     self.return_pointer_area_align.format("size_t.sizeof"),
                     self.return_pointer_area_size.format("size_t.sizeof")
                 ),
-                Some(Direction::Export) => "alias _retArea = _exportsRetArea;\n".to_string(),
-                None => {
-                    unreachable!();
-                }
+                Direction::Export => "alias _retArea = _exportsRetArea;\n".to_string(),
             }
         } else {
             String::new()
@@ -2761,7 +2595,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                     operands[0], self.r#gen.r#gen.common_module
                 ));
 
-                if matches!(self.r#gen.direction, Some(Direction::Import)) {
+                if self.r#gen.direction == Direction::Import {
                     self.needs_deallocate = true;
                     self.push_str(&format!("if ({list_src}.length) deallocate ~= {list};\n"));
                 }
@@ -2776,7 +2610,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 //self.push_str(&format!("_targetElem = {};", body.1[0]));
                 self.push_str("\n}\n");
 
-                if !matches!(self.r#gen.direction, Some(Direction::Import)) {
+                if self.r#gen.direction != Direction::Import {
                     self.push_str(&format!(
                         "if ({list_src}.length) {}.free({list_src}.ptr);\n",
                         self.r#gen.r#gen.common_module
@@ -2802,7 +2636,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                     operands[1], operands[0]
                 ));
 
-                if matches!(self.r#gen.direction, Some(Direction::Export)) {
+                if self.r#gen.direction == Direction::Export {
                     self.needs_deallocate = true;
                     self.push_str(&format!("if ({len}) deallocate ~= cast(){ptr};\n"));
                 }
@@ -2826,7 +2660,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                     operands[1], operands[0]
                 ));
 
-                if matches!(self.r#gen.direction, Some(Direction::Export)) {
+                if self.r#gen.direction == Direction::Export {
                     self.needs_deallocate = true;
                     self.push_str(&format!("if ({len}) deallocate ~= cast(){ptr};\n"));
                 }
@@ -2860,7 +2694,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                     self.r#gen.r#gen.common_module
                 ));
 
-                if matches!(self.r#gen.direction, Some(Direction::Export)) {
+                if self.r#gen.direction == Direction::Export {
                     self.needs_deallocate = true;
                     self.push_str(&format!(
                         "if ({list_len}) deallocate ~= cast(void*){list}.ptr;\n"
@@ -2877,7 +2711,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 self.push_str(&format!("{block_element} = {};", block_results[0]));
                 self.push_str("\n}\n");
 
-                if matches!(self.r#gen.direction, Some(Direction::Import)) {
+                if self.r#gen.direction == Direction::Import {
                     self.push_str(&format!(
                         "if ({list_len}) {}.free({list_src});\n",
                         self.r#gen.r#gen.common_module
@@ -3000,8 +2834,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 let name = self.r#gen.type_name(&Type::Id(*ty), self.r#gen.fqn);
                 let result = format!("{name}({})", operands[0]);
 
-                if matches!(self.r#gen.direction, Some(Direction::Export)) && operands[0] == "this"
-                {
+                if self.r#gen.direction == Direction::Export && operands[0] == "this" {
                     results.push(result);
                 } else {
                     let tmpvar = tempname("_handle", self.tmp());
@@ -3121,7 +2954,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                         let ty_name = self.r#gen.type_name(ty, self.r#gen.fqn);
                         self.push_str(&format!(
                             "{}ref {ty_name} {payload} = {}.get{upper_escaped_name}();\n",
-                            if matches!(self.r#gen.direction, Some(Direction::Import)) {
+                            if self.r#gen.direction == Direction::Import {
                                 "const "
                             } else {
                                 ""
