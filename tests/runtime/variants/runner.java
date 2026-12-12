@@ -43,12 +43,12 @@ public class RunnerImpl {
                     ToTest.C5.a(5L),
                     ToTest.C6.a(6.0F)
                 ));
-            expect(r.f0.tag == ToTest.C1.A && r.f0.getA() == 1);
-            expect(r.f1.tag == ToTest.C2.A && r.f1.getA() == 2);
-            expect(r.f2.tag == ToTest.C3.A && r.f2.getA() == 3);
-            expect(r.f3.tag == ToTest.C4.A && r.f3.getA() == 4L);
-            expect(r.f4.tag == ToTest.C5.A && r.f4.getA() == 5L);
-            expect(r.f5.tag == ToTest.C6.A && r.f5.getA() == 6.0F);
+            expect(r.f0 instanceof ToTest.C1.A c && c.value() == 1);
+            expect(r.f1 instanceof ToTest.C2.A c && c.value() == 2);
+            expect(r.f2 instanceof ToTest.C3.A c && c.value() == 3);
+            expect(r.f3 instanceof ToTest.C4.A c && c.value() == 4L);
+            expect(r.f4 instanceof ToTest.C5.A c && c.value() == 5L);
+            expect(r.f5 instanceof ToTest.C6.A c && c.value() == 6.0F);
         }
         {
             Tuple6<ToTest.C1, ToTest.C2, ToTest.C3, ToTest.C4, ToTest.C5, ToTest.C6> r =
@@ -60,12 +60,12 @@ public class RunnerImpl {
                     ToTest.C5.b(5.0D),
                     ToTest.C6.b(6.0D)
                 ));
-            expect(r.f0.tag == ToTest.C1.B && r.f0.getB() == 1L);
-            expect(r.f1.tag == ToTest.C2.B && r.f1.getB() == 2.0F);
-            expect(r.f2.tag == ToTest.C3.B && r.f2.getB() == 3.0D);
-            expect(r.f3.tag == ToTest.C4.B && r.f3.getB() == 4.0F);
-            expect(r.f4.tag == ToTest.C5.B && r.f4.getB() == 5.0D);
-            expect(r.f5.tag == ToTest.C6.B && r.f5.getB() == 6.0D);
+            expect(r.f0 instanceof ToTest.C1.B c && c.value() == 1L);
+            expect(r.f1 instanceof ToTest.C2.B c && c.value() == 2.0F);
+            expect(r.f2 instanceof ToTest.C3.B c && c.value() == 3.0D);
+            expect(r.f3 instanceof ToTest.C4.B c && c.value() == 4.0F);
+            expect(r.f4 instanceof ToTest.C5.B c && c.value() == 5.0D);
+            expect(r.f5 instanceof ToTest.C6.B c && c.value() == 6.0D);
         }
 
         {
@@ -76,10 +76,10 @@ public class RunnerImpl {
                     ToTest.Z3.a(3.0F),
                     ToTest.Z4.a(4.0D)
                 ));
-            expect(r.f0.tag == ToTest.Z1.A && r.f0.getA() == 1);
-            expect(r.f1.tag == ToTest.Z2.A && r.f1.getA() == 2L);
-            expect(r.f2.tag == ToTest.Z3.A && r.f2.getA() == 3.0F);
-            expect(r.f3.tag == ToTest.Z4.A && r.f3.getA() == 4.0D);
+            expect(r.f0 instanceof ToTest.Z1.A c && c.value() == 1);
+            expect(r.f1 instanceof ToTest.Z2.A c && c.value() == 2L);
+            expect(r.f2 instanceof ToTest.Z3.A c && c.value() == 3.0F);
+            expect(r.f3 instanceof ToTest.Z4.A c && c.value() == 4.0D);
         }
         {
             Tuple4<ToTest.Z1, ToTest.Z2, ToTest.Z3, ToTest.Z4> r =
@@ -89,10 +89,10 @@ public class RunnerImpl {
                     ToTest.Z3.b(),
                     ToTest.Z4.b()
                 ));
-            expect(r.f0.tag == ToTest.Z1.B);
-            expect(r.f1.tag == ToTest.Z2.B);
-            expect(r.f2.tag == ToTest.Z3.B);
-            expect(r.f3.tag == ToTest.Z4.B);
+            expect(r.f0 instanceof ToTest.Z1.B);
+            expect(r.f1 instanceof ToTest.Z2.B);
+            expect(r.f2 instanceof ToTest.Z3.B);
+            expect(r.f3 instanceof ToTest.Z4.B);
         }
 
         ToTest.variantTypedefs(Optional.empty(), false, Result.err(Tuple0.INSTANCE));

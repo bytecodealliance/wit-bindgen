@@ -683,6 +683,25 @@ impl InterfaceGenerator<'_> {
         }
     }
 
+    // Case classes are nested in the variant, which is nested in its owner,
+    // and Java forbids reusing the name of any enclosing class.
+    fn variant_case_class(&mut self, id: TypeId, case_name: &str) -> String {
+        let ident = case_name.to_upper_camel_case();
+        let variant = self.type_name_with_qualifier(&Type::Id(id), false);
+        let variant = variant.rsplit('.').next().unwrap_or("").to_string();
+        let enclosing = match &self.resolve.types[id].owner {
+            TypeOwner::Interface(i) => self.r#gen.interface_names.get(i).cloned(),
+            _ => None,
+        };
+        let enclosing = enclosing.unwrap_or_else(|| self.name.to_string());
+        let enclosing = enclosing.rsplit('.').next().unwrap_or("");
+        if ident == variant || ident == enclosing {
+            format!("{ident}_")
+        } else {
+            ident
+        }
+    }
+
     fn resource_of(func: &Function) -> Option<TypeId> {
         match func.kind {
             FunctionKind::Method(id)
@@ -1417,31 +1436,32 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
         self.type_name(&Type::Id(id));
     }
 
-    fn type_variant(&mut self, _id: TypeId, name: &str, variant: &Variant, docs: &Docs) {
+    fn type_variant(&mut self, id: TypeId, name: &str, variant: &Variant, docs: &Docs) {
         self.print_docs(docs);
 
         let name = self.type_ident(self.name, name);
         let tag_type = int_type(variant.tag());
 
-        let constructors = variant
+        let case_classes = variant
             .cases
             .iter()
-            .map(|case| {
-                let case_name = case.name.to_java_ident();
-                let tag = case.name.to_shouty_snake_case();
-                let (parameter, argument) = if let Some(ty) = self.non_empty_type(case.ty.as_ref())
-                {
-                    (
-                        format!("{} {case_name}", self.type_name(ty)),
-                        case_name.deref(),
-                    )
-                } else {
-                    (String::new(), "null")
-                };
+            .map(|case| self.variant_case_class(id, &case.name))
+            .collect::<Vec<_>>();
 
+        let classes = variant
+            .cases
+            .iter()
+            .enumerate()
+            .map(|(i, case)| {
+                let class = &case_classes[i];
+                let parameter = if let Some(ty) = self.non_empty_type(case.ty.as_ref()) {
+                    format!("{} value", self.type_name_with_qualifier(ty, true))
+                } else {
+                    String::new()
+                };
                 format!(
-                    "public static {name} {case_name}({parameter}) {{
-                         return new {name}({tag}, {argument});
+                    "public record {class}({parameter}) implements {name} {{
+                         public {tag_type} tag() {{ return {i}; }}
                      }}
                     "
                 )
@@ -1449,55 +1469,44 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let accessors = variant
-            .cases
-            .iter()
-            .filter_map(|case| {
-                self.non_empty_type(case.ty.as_ref()).map(|ty| {
-                    let case_name = case.name.to_upper_camel_case();
-                    let tag = case.name.to_shouty_snake_case();
-                    let ty = self.type_name(ty);
-                    format!(
-                        r#"public {ty} get{case_name}() {{
-                               if (this.tag == {tag}) {{
-                                   return ({ty}) this.value;
-                               }} else {{
-                                   throw new RuntimeException("expected {tag}, got " + this.tag);
-                               }}
-                           }}
-                        "#
-                    )
-                })
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let tags = variant
+        let constructors = variant
             .cases
             .iter()
             .enumerate()
             .map(|(i, case)| {
-                let tag = case.name.to_shouty_snake_case();
-                format!("public static final {tag_type} {tag} = {i};")
+                let case_name = case.name.to_java_ident();
+                let class = &case_classes[i];
+                let (parameter, argument) = if let Some(ty) = self.non_empty_type(case.ty.as_ref())
+                {
+                    (format!("{} {case_name}", self.type_name_with_qualifier(ty, true)), case_name.deref())
+                } else {
+                    (String::new(), "")
+                };
+
+                format!(
+                    "static {name} {case_name}({parameter}) {{
+                         return new {class}({argument});
+                     }}
+                    "
+                )
             })
             .collect::<Vec<_>>()
             .join("\n");
 
+        let permits = case_classes
+            .iter()
+            .map(|class| format!("{name}.{class}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
         uwrite!(
             self.src,
             "
-            public static final class {name} {{
-                public final {tag_type} tag;
-                private final Object value;
-
-                private {name}({tag_type} tag, Object value) {{
-                    this.tag = tag;
-                    this.value = value;
-                }}
+            public sealed interface {name} permits {permits} {{
+                {tag_type} tag();
 
                 {constructors}
-                {accessors}
-                {tags}
+                {classes}
             }}
             "
         );
@@ -1636,11 +1645,13 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
 
     fn lower_variant(
         &mut self,
+        sealed: Option<&Type>,
         cases: &[(&str, Option<Type>)],
         lowered_types: &[WasmType],
         op: &str,
         results: &mut Vec<String>,
     ) {
+        let tag_call = if sealed.is_some() { "()" } else { "" };
         let blocks = self
             .blocks
             .drain(self.blocks.len() - cases.len()..)
@@ -1674,9 +1685,17 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
                 |(i, (((name, ty), Block { body, results, .. }), payload))| {
                     let payload = if let Some(ty) = self.r#gen.non_empty_type(ty.as_ref()) {
                         let ty = self.r#gen.type_name(ty);
-                        let name = name.to_upper_camel_case();
-
-                        format!("{ty} {payload} = ({op}).get{name}();")
+                        if let Some(sealed) = sealed {
+                            let class = match sealed {
+                                Type::Id(id) => self.r#gen.variant_case_class(*id, name),
+                                _ => unreachable!(),
+                            };
+                            let sealed = self.r#gen.type_name(sealed);
+                            format!("{ty} {payload} = (({sealed}.{class}) ({op})).value();")
+                        } else {
+                            let name = name.to_upper_camel_case();
+                            format!("{ty} {payload} = ({op}).get{name}();")
+                        }
                     } else {
                         String::new()
                     };
@@ -1706,10 +1725,10 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             r#"
             {declarations}
 
-            switch (({op}).tag) {{
+            switch (({op}).tag{tag_call}) {{
                 {cases}
 
-                default: throw new AssertionError("invalid discriminant: " + ({op}).tag);
+                default: throw new AssertionError("invalid discriminant: " + ({op}).tag{tag_call});
             }}
             "#
         );
@@ -1936,9 +1955,11 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
             Instruction::VariantLower {
                 variant,
+                ty,
                 results: lowered_types,
                 ..
             } => self.lower_variant(
+                Some(&Type::Id(*ty)),
                 &variant
                     .cases
                     .iter()
@@ -2077,6 +2098,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 result,
                 ..
             } => self.lower_variant(
+                None,
                 &[("ok", result.ok), ("err", result.err)],
                 lowered_types,
                 &operands[0],
