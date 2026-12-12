@@ -1116,9 +1116,12 @@ impl InterfaceGenerator<'_> {
                             return wasmResourceNew(rep);
                         }}
 
+                        // Borrows of a locally defined resource are passed as the rep.
                         public final int borrowHandle() {{
-                            throw new UnsupportedOperationException(
-                                "borrowing a locally defined resource across an import is not supported");
+                            if (rep == 0) {{
+                                rep = {world}ResourceTable.add(this);
+                            }}
+                            return rep;
                         }}
 
                         @Import(name = "[resource-new]{name}", module = "[export]{module}")
@@ -1145,6 +1148,7 @@ impl InterfaceGenerator<'_> {
                             Object value = {world}ResourceTable.remove(rep);
                             if (value != null) {{
                                 (({java_name}) value).handle = 0;
+                                (({java_name}) value).rep = 0;
                                 (({java_name}) value).onDrop();
                             }}
                         }}
