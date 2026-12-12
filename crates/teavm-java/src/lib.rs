@@ -62,6 +62,7 @@ pub struct TeaVmJava {
     return_area_align: Alignment,
     tuple_counts: HashSet<usize>,
     needs_cleanup: bool,
+    needs_async: bool,
     needs_result: bool,
     interface_fragments: HashMap<String, Vec<InterfaceFragment>>,
     world_fragments: Vec<InterfaceFragment>,
@@ -436,6 +437,68 @@ impl WorldGenerator for TeaVmJava {
             );
         }
 
+        if self.needs_async {
+            src.push_str(
+                r#"
+                public static final class Async {
+                    private Async() {}
+
+                    @Import(name = "[waitable-set-new]", module = "$root")
+                    private static native int waitableSetNew();
+
+                    @Import(name = "[waitable-set-wait]", module = "$root")
+                    private static native int waitableSetWait(int set, int event);
+
+                    @Import(name = "[waitable-set-drop]", module = "$root")
+                    private static native void waitableSetDrop(int set);
+
+                    @Import(name = "[waitable-join]", module = "$root")
+                    private static native void waitableJoin(int waitable, int set);
+
+                    @Import(name = "[subtask-drop]", module = "$root")
+                    private static native void subtaskDrop(int subtask);
+
+                    @Import(name = "[thread-yield]", module = "$root")
+                    private static native int threadYield();
+
+                    // Blocks the current task until the host resumes it; returns false if the task was cancelled.
+                    public static boolean yieldBlocking() {
+                        return threadYield() == 0;
+                    }
+
+                    private static final int EVENT_SUBTASK = 1;
+                    private static final int SUBTASK_RETURNED = 2;
+
+                    // Blocks until the subtask described by a packed `[async-lower]` status has returned.
+                    public static void awaitSubtask(int packed) {
+                        int state = packed & 0xf;
+                        int subtask = packed >>> 4;
+                        if (subtask == 0) {
+                            return;
+                        }
+
+                        int set = waitableSetNew();
+                        Address event = Memory.malloc(8, 4);
+                        try {
+                            waitableJoin(subtask, set);
+                            while (state < SUBTASK_RETURNED) {
+                                int code = waitableSetWait(set, event.toInt());
+                                if (code == EVENT_SUBTASK && event.getInt() == subtask) {
+                                    state = event.add(4).getInt() & 0xf;
+                                }
+                            }
+                            waitableJoin(subtask, 0);
+                            subtaskDrop(subtask);
+                        } finally {
+                            Memory.free(event, 8, 4);
+                            waitableSetDrop(set);
+                        }
+                    }
+                }
+                "#,
+            );
+        }
+
         if !self.return_area_size.is_empty() {
             let size = self.return_area_size.size_wasm32();
             let align = self.return_area_align.align_wasm32();
@@ -574,7 +637,7 @@ impl InterfaceGenerator<'_> {
     }
 
     fn import(&mut self, module: &str, func: &Function) {
-        if func.kind != FunctionKind::Freestanding {
+        if !matches!(func.kind, FunctionKind::Freestanding | FunctionKind::AsyncFreestanding) {
             todo!("resources");
         }
 
@@ -587,14 +650,23 @@ impl InterfaceGenerator<'_> {
                 .collect(),
         );
 
+        let async_ = func.kind.is_async();
+        let variant = if async_ {
+            AbiVariant::GuestImportAsync
+        } else {
+            AbiVariant::GuestImport
+        };
+        bindgen.async_import = async_;
+        bindgen.async_has_result = func.result.is_some();
+
         abi::call(
             bindgen.r#gen.resolve,
             bindgen.r#gen.world,
-            AbiVariant::GuestImport,
+            variant,
             LiftLower::LowerArgsLiftResults,
             func,
             &mut bindgen,
-            false,
+            async_,
         );
 
         let src = bindgen.src;
@@ -611,8 +683,10 @@ impl InterfaceGenerator<'_> {
         };
 
         let name = &func.name;
+        let import_prefix = if async_ { "[async-lower]" } else { "" };
+        self.r#gen.needs_async |= async_;
 
-        let sig = self.resolve.wasm_signature(self.world, AbiVariant::GuestImport, func);
+        let sig = self.resolve.wasm_signature(self.world, variant, func);
 
         let result_type = match &sig.results[..] {
             [] => "void",
@@ -637,7 +711,7 @@ impl InterfaceGenerator<'_> {
 
         uwrite!(
             self.src,
-            r#"@Import(name = "{name}", module = "{module}")
+            r#"@Import(name = "{import_prefix}{name}", module = "{module}")
                private static native {result_type} wasmImport{camel_name}({params});
 
                {sig} {{
@@ -648,9 +722,21 @@ impl InterfaceGenerator<'_> {
     }
 
     fn export(&mut self, interface_name: Option<&str>, func: &Function) {
-        let sig = self.resolve.wasm_signature(self.world, AbiVariant::GuestExport, func);
+        let async_ = func.kind.is_async();
+        let variant = if async_ {
+            AbiVariant::GuestExportAsyncStackful
+        } else {
+            AbiVariant::GuestExport
+        };
+        let sig = self.resolve.wasm_signature(self.world, variant, func);
 
-        let export_name = func.legacy_core_export_name(interface_name);
+        let core_name = func.legacy_core_export_name(interface_name);
+        let export_name = if async_ {
+            format!("[async-lift-stackful]{core_name}")
+        } else {
+            core_name.to_string()
+        };
+        self.r#gen.needs_async |= async_;
 
         let mut bindgen = FunctionBindgen::new(
             self,
@@ -661,16 +747,29 @@ impl InterfaceGenerator<'_> {
         abi::call(
             bindgen.r#gen.resolve,
             bindgen.r#gen.world,
-            AbiVariant::GuestExport,
+            variant,
             LiftLower::LiftArgsLowerResults,
             func,
             &mut bindgen,
-            false,
+            async_,
         );
 
-        assert!(!bindgen.needs_cleanup_list);
+        assert!(async_ || !bindgen.needs_cleanup_list);
 
+        let needs_cleanup_list = bindgen.needs_cleanup_list;
         let src = bindgen.src;
+        let task_return = bindgen.task_return;
+
+        let cleanup_list = if needs_cleanup_list {
+            self.r#gen.needs_cleanup = true;
+
+            format!(
+                "ArrayList<{}Cleanup> cleanupList = new ArrayList<>();\n",
+                self.r#gen.qualifier()
+            )
+        } else {
+            String::new()
+        };
 
         let result_type = match &sig.results[..] {
             [] => "void",
@@ -691,17 +790,39 @@ impl InterfaceGenerator<'_> {
             .collect::<Vec<_>>()
             .join(", ");
 
+        let task_return_decl = match task_return {
+            Some(task_return) => {
+                let module = interface_name.unwrap_or("$root");
+                let params = task_return
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| format!("{} p{i}", wasm_type(*ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let name = &func.name;
+                format!(
+                    r#"@Import(name = "[task-return]{name}", module = "[export]{module}")
+                    private static native void wasmTaskReturn{camel_name}({params});
+                    "#
+                )
+            }
+            None => String::new(),
+        };
+
         uwrite!(
             self.src,
             r#"
+            {task_return_decl}
+
             @Export(name = "{export_name}")
             private static {result_type} wasmExport{camel_name}({params}) {{
+                {cleanup_list}
                 {src}
             }}
             "#
         );
 
-        if abi::guest_export_needs_post_return(self.resolve, func) {
+        if !async_ && abi::guest_export_needs_post_return(self.resolve, func) {
             let params = sig
                 .results
                 .iter()
@@ -1221,6 +1342,9 @@ struct FunctionBindgen<'a, 'b> {
     payloads: Vec<String>,
     cleanup: Vec<Cleanup>,
     needs_cleanup_list: bool,
+    async_import: bool,
+    async_has_result: bool,
+    task_return: Option<Vec<WasmType>>,
 }
 
 impl<'a, 'b> FunctionBindgen<'a, 'b> {
@@ -1240,6 +1364,9 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             payloads: Vec::new(),
             cleanup: Vec::new(),
             needs_cleanup_list: false,
+            async_import: false,
+            async_has_result: false,
+            task_return: None,
         }
     }
 
@@ -2095,6 +2222,11 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 let operands = operands.join(", ");
 
                 uwriteln!(self.src, "{assignment} wasmImport{func_name}({operands});");
+
+                if self.async_import {
+                    let status = results.last().unwrap();
+                    uwriteln!(self.src, "{qualifier}Async.awaitSubtask({status});");
+                }
             }
 
             Instruction::CallInterface { func, .. } => {
@@ -2390,8 +2522,67 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             | Instruction::StreamLift { .. }
             | Instruction::ErrorContextLower
             | Instruction::ErrorContextLift
-            | Instruction::DropHandle { .. }
-            | Instruction::AsyncTaskReturn { .. } => todo!(),
+            | Instruction::DropHandle { .. } => todo!(),
+
+            Instruction::AsyncTaskReturn { params, .. } => {
+                if self.async_import {
+                    // For imports this is the "return" of the blocking wrapper.
+                    for Cleanup {
+                        address,
+                        size,
+                        align,
+                    } in &self.cleanup
+                    {
+                        uwriteln!(
+                            self.src,
+                            "{qualifier}Memory.free(Address.fromInt({address}), {size}, {align});"
+                        );
+                    }
+
+                    if self.needs_cleanup_list {
+                        uwrite!(
+                            self.src,
+                            "
+                            for ({qualifier}Cleanup cleanup : cleanupList) {{
+                                {qualifier}Memory.free(Address.fromInt(cleanup.address), cleanup.size, cleanup.align);
+                            }}
+                            "
+                        );
+                    }
+
+                    if self.async_has_result {
+                        uwriteln!(self.src, "return {};", operands[0]);
+                    }
+                } else {
+                    let func_name = self.func_name.to_upper_camel_case();
+                    let operands = operands.join(", ");
+                    uwriteln!(self.src, "wasmTaskReturn{func_name}({operands});");
+
+                    for Cleanup {
+                        address,
+                        size,
+                        align,
+                    } in &self.cleanup
+                    {
+                        uwriteln!(
+                            self.src,
+                            "{qualifier}Memory.free(Address.fromInt({address}), {size}, {align});"
+                        );
+                    }
+
+                    if self.needs_cleanup_list {
+                        uwrite!(
+                            self.src,
+                            "
+                            for ({qualifier}Cleanup cleanup : cleanupList) {{
+                                {qualifier}Memory.free(Address.fromInt(cleanup.address), cleanup.size, cleanup.align);
+                            }}
+                            "
+                        );
+                    }
+                    self.task_return = Some(params.to_vec());
+                }
+            }
         }
     }
 
