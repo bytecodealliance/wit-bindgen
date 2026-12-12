@@ -42,16 +42,16 @@ public class RunnerImpl {
 
         {
             ToTest.R1 r = ToTest.roundtripRecord1(new ToTest.R1((byte) 8, new ToTest.F1((byte) 0)));
-            expect(r.a == (byte) 8);
-            expect(r.b.value == 0);
+            expect(r.a() == (byte) 8);
+            expect(r.b().value == 0);
         }
 
         {
             ToTest.R1 r = ToTest.roundtripRecord1(
                 new ToTest.R1((byte) 0, new ToTest.F1((byte) (ToTest.F1.A.value | ToTest.F1.B.value)))
             );
-            expect(r.a == (byte) 0);
-            expect(r.b.value == (ToTest.F1.A.value | ToTest.F1.B.value));
+            expect(r.a() == (byte) 0);
+            expect(r.b().value == (ToTest.F1.A.value | ToTest.F1.B.value));
         }
 
         expect(ToTest.tuple1(new Tuple1<>((byte) 1)).f0 == (byte) 1);

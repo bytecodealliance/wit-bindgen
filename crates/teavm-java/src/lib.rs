@@ -1339,42 +1339,17 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let assignments = record
-            .fields
-            .iter()
-            .map(|field| {
-                let name = field.name.to_java_ident();
-                format!("this.{name} = {name};")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let fields = if record.fields.is_empty() {
+        let body = if record.fields.is_empty() {
             format!("public static final {name} INSTANCE = new {name}();")
         } else {
-            record
-                .fields
-                .iter()
-                .map(|field| {
-                    format!(
-                        "public final {} {};",
-                        self.type_name(&field.ty),
-                        field.name.to_java_ident()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+            String::new()
         };
 
         uwrite!(
             self.src,
             "
-            public static final class {name} {{
-                {fields}
-
-                public {name}({parameters}) {{
-                    {assignments}
-                }}
+            public record {name}({parameters}) {{
+                {body}
             }}
             "
         );
@@ -1930,7 +1905,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             Instruction::RecordLower { record, .. } => {
                 let op = &operands[0];
                 for field in record.fields.iter() {
-                    results.push(format!("({op}).{}", field.name.to_java_ident()));
+                    results.push(format!("({op}).{}()", field.name.to_java_ident()));
                 }
             }
             Instruction::RecordLift { ty, .. } | Instruction::TupleLift { ty, .. } => {
