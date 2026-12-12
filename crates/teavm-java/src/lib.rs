@@ -997,14 +997,7 @@ impl InterfaceGenerator<'_> {
     }
 
     fn resource_of(func: &Function) -> Option<TypeId> {
-        match func.kind {
-            FunctionKind::Method(id)
-            | FunctionKind::Static(id)
-            | FunctionKind::Constructor(id)
-            | FunctionKind::AsyncMethod(id)
-            | FunctionKind::AsyncStatic(id) => Some(id),
-            _ => None,
-        }
+        func.kind.resource()
     }
 
     fn push_member(&mut self, func: &Function, code: &str) {
@@ -1021,7 +1014,13 @@ impl InterfaceGenerator<'_> {
     }
 
     fn is_method(func: &Function) -> bool {
-        matches!(func.kind, FunctionKind::Method(_) | FunctionKind::AsyncMethod(_))
+        matches!(
+            func.kind,
+            FunctionKind::Method(_)
+                | FunctionKind::AsyncMethod(_)
+                | FunctionKind::MethodGetter(_)
+                | FunctionKind::MethodSetter(_)
+        )
     }
 
     fn flush_resources(&mut self) {
@@ -1179,18 +1178,6 @@ impl InterfaceGenerator<'_> {
     }
 
     fn import(&mut self, module: &str, func: &Function) {
-        if matches!(
-            func.kind,
-            FunctionKind::Getter
-                | FunctionKind::Setter
-                | FunctionKind::MethodGetter(_)
-                | FunctionKind::MethodSetter(_)
-                | FunctionKind::StaticGetter(_)
-                | FunctionKind::StaticSetter(_)
-        ) {
-            todo!("property accessors");
-        }
-
         self.generate_payloads(func);
 
         let is_method = Self::is_method(func);
@@ -1616,17 +1603,16 @@ impl InterfaceGenerator<'_> {
             (FunctionKind::Freestanding | FunctionKind::AsyncFreestanding, _) => {
                 func.name.to_java_ident()
             }
-            (FunctionKind::Method(_) | FunctionKind::AsyncMethod(_), _) => {
-                func.item_name().to_java_ident()
-            }
+            (_, _) if Self::is_method(func) => member_name(func).to_java_ident(),
             // Exported statics and constructors are implemented by static
             // functions in the `*Impl` class, so they need unique names.
             (_, Some(resource)) if self.direction == Direction::Export => format!(
                 "{}{}",
                 resource.to_lower_camel_case(),
-                func.item_name().to_upper_camel_case()
+                member_name(func).to_upper_camel_case()
             ),
-            _ => func.item_name().to_java_ident(),
+            (FunctionKind::Getter | FunctionKind::Setter, _) => member_name(func).to_java_ident(),
+            _ => member_name(func).to_java_ident(),
         };
 
         let result_type = match &func.result {
@@ -2866,8 +2852,8 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 let resource = resource_name(self.r#gen.resolve, func);
 
                 let call = match (&func.kind, &resource) {
-                    (FunctionKind::Method(_) | FunctionKind::AsyncMethod(_), _) => {
-                        let name = func.item_name().to_java_ident();
+                    (_, _) if InterfaceGenerator::is_method(func) => {
+                        let name = member_name(func).to_java_ident();
                         let args = operands[1..].join(", ");
                         format!("({}).{name}({args})", operands[0])
                     }
@@ -2875,12 +2861,16 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                         let name = format!(
                             "{}{}",
                             resource.to_lower_camel_case(),
-                            func.item_name().to_upper_camel_case()
+                            member_name(func).to_upper_camel_case()
                         );
                         format!("{module}Impl.{name}({})", operands.join(", "))
                     }
                     _ => {
-                        let name = func.name.to_java_ident();
+                        let name = if func.kind.accessor().is_some() {
+                            member_name(func).to_java_ident()
+                        } else {
+                            func.name.to_java_ident()
+                        };
                         format!("{module}Impl.{name}({})", operands.join(", "))
                     }
                 };
@@ -3426,6 +3416,15 @@ fn indent(code: &str) -> String {
         indented.push('\n');
     }
     indented
+}
+
+// Accessors become `get-<prop>` / `set-<prop>` members.
+fn member_name(func: &Function) -> String {
+    match func.kind.accessor() {
+        Some(wit_bindgen_core::wit_parser::AccessorKind::Getter) => format!("get-{}", func.item_name()),
+        Some(wit_bindgen_core::wit_parser::AccessorKind::Setter) => format!("set-{}", func.item_name()),
+        None => func.item_name().to_string(),
+    }
 }
 
 fn resource_name(resolve: &Resolve, func: &Function) -> Option<String> {
