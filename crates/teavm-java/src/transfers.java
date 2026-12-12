@@ -60,23 +60,53 @@
                         }
                     }
 
-                    public final class ReadOperation {
+                    public final class ReadOperation implements Async.Waitable {
                         private final Address buffer;
                         private int packed;
+                        private final int opHandle;
                         private boolean finished;
 
                         private ReadOperation(Address buffer, int packed) {
                             this.buffer = buffer;
                             this.packed = packed;
+                            this.opHandle = handle;
                         }
 
                         public java.util.Optional<T> await() {
-                            return finish(Async.awaitTransfer(handle, packed, Async.EVENT_FUTURE_READ));
+                            return finish(awaitStatus());
                         }
 
                         // Cancels the read; the value is still returned if it had already arrived.
                         public java.util.Optional<T> cancel() {
                             return finish(vtable.cancelRead(handle));
+                        }
+
+                        @Override
+                        public int waitableHandle() {
+                            return opHandle;
+                        }
+
+                        @Override
+                        public int waitableEvent() {
+                            return Async.EVENT_FUTURE_READ;
+                        }
+
+                        @Override
+                        public boolean isDone() {
+                            return packed != -1;
+                        }
+
+                        @Override
+                        public boolean complete(int payload) {
+                            packed = payload;
+                            return true;
+                        }
+
+                        private int awaitStatus() {
+                            if (!isDone()) {
+                                Async.awaitOne(this);
+                            }
+                            return packed;
                         }
 
                         private java.util.Optional<T> finish(int status) {
@@ -127,25 +157,55 @@
                         }
                     }
 
-                    public final class WriteOperation {
+                    public final class WriteOperation implements Async.Waitable {
                         private final Address buffer;
                         private final ArrayList<Cleanup> cleanup;
                         private int packed;
+                        private final int opHandle;
                         private boolean finished;
 
                         private WriteOperation(Address buffer, ArrayList<Cleanup> cleanup, int packed) {
                             this.buffer = buffer;
                             this.cleanup = cleanup;
                             this.packed = packed;
+                            this.opHandle = handle;
                         }
 
                         public boolean await() {
-                            return finish(Async.awaitTransfer(handle, packed, Async.EVENT_FUTURE_WRITE));
+                            return finish(awaitStatus());
                         }
 
                         // Cancels the write; returns true if it had already been delivered.
                         public boolean cancel() {
                             return finish(vtable.cancelWrite(handle));
+                        }
+
+                        @Override
+                        public int waitableHandle() {
+                            return opHandle;
+                        }
+
+                        @Override
+                        public int waitableEvent() {
+                            return Async.EVENT_FUTURE_WRITE;
+                        }
+
+                        @Override
+                        public boolean isDone() {
+                            return packed != -1;
+                        }
+
+                        @Override
+                        public boolean complete(int payload) {
+                            packed = payload;
+                            return true;
+                        }
+
+                        private int awaitStatus() {
+                            if (!isDone()) {
+                                Async.awaitOne(this);
+                            }
+                            return packed;
                         }
 
                         private boolean finish(int status) {
@@ -228,25 +288,55 @@
                         }
                     }
 
-                    public final class ReadOperation {
+                    public final class ReadOperation implements Async.Waitable {
                         private final Address buffer;
                         private final int size;
                         private int packed;
+                        private final int opHandle;
                         private boolean finished;
 
                         private ReadOperation(Address buffer, int size, int packed) {
                             this.buffer = buffer;
                             this.size = size;
                             this.packed = packed;
+                            this.opHandle = handle;
                         }
 
                         public java.util.Optional<java.util.List<T>> await() {
-                            return finish(Async.awaitTransfer(handle, packed, Async.EVENT_STREAM_READ));
+                            return finish(awaitStatus());
                         }
 
                         // Cancels the read; items that had already arrived are still returned.
                         public java.util.Optional<java.util.List<T>> cancel() {
                             return finish(vtable.cancelRead(handle));
+                        }
+
+                        @Override
+                        public int waitableHandle() {
+                            return opHandle;
+                        }
+
+                        @Override
+                        public int waitableEvent() {
+                            return Async.EVENT_STREAM_READ;
+                        }
+
+                        @Override
+                        public boolean isDone() {
+                            return packed != -1;
+                        }
+
+                        @Override
+                        public boolean complete(int payload) {
+                            packed = payload;
+                            return true;
+                        }
+
+                        private int awaitStatus() {
+                            if (!isDone()) {
+                                Async.awaitOne(this);
+                            }
+                            return packed;
                         }
 
                         private java.util.Optional<java.util.List<T>> finish(int status) {
@@ -306,11 +396,12 @@
                         }
                     }
 
-                    public final class WriteOperation {
+                    public final class WriteOperation implements Async.Waitable {
                         private final Address buffer;
                         private final int size;
                         private final ArrayList<Cleanup> cleanup;
                         private int packed;
+                        private final int opHandle;
                         private boolean finished;
 
                         private WriteOperation(Address buffer, int size, ArrayList<Cleanup> cleanup, int packed) {
@@ -318,15 +409,44 @@
                             this.size = size;
                             this.cleanup = cleanup;
                             this.packed = packed;
+                            this.opHandle = handle;
                         }
 
                         public int await() {
-                            return finish(Async.awaitTransfer(handle, packed, Async.EVENT_STREAM_WRITE));
+                            return finish(awaitStatus());
                         }
 
                         // Cancels the write; returns how many items had already been taken.
                         public int cancel() {
                             return finish(vtable.cancelWrite(handle));
+                        }
+
+                        @Override
+                        public int waitableHandle() {
+                            return opHandle;
+                        }
+
+                        @Override
+                        public int waitableEvent() {
+                            return Async.EVENT_STREAM_WRITE;
+                        }
+
+                        @Override
+                        public boolean isDone() {
+                            return packed != -1;
+                        }
+
+                        @Override
+                        public boolean complete(int payload) {
+                            packed = payload;
+                            return true;
+                        }
+
+                        private int awaitStatus() {
+                            if (!isDone()) {
+                                Async.awaitOne(this);
+                            }
+                            return packed;
                         }
 
                         private int finish(int status) {

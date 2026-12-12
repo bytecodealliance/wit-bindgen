@@ -520,61 +520,163 @@ impl WorldGenerator for TeaVmJava {
                     private static final int EVENT_SUBTASK = 1;
                     private static final int SUBTASK_RETURNED = 2;
 
-                    // Blocks until the subtask described by a packed `[async-lower]` status has returned.
-                    public static void awaitSubtask(int packed) {
-                        int state = packed & 0xf;
-                        int subtask = packed >>> 4;
-                        if (subtask == 0) {
-                            return;
+                    // A pending operation that can be waited on, alone or together with others.
+                    public interface Waitable {
+                        int waitableHandle();
+                        int waitableEvent();
+                        boolean isDone();
+                        // Records an event payload; returns true once the operation has finished.
+                        boolean complete(int payload);
+                    }
+
+                    // Waits on several pending operations at once.
+                    public static final class WaitableSet implements AutoCloseable {
+                        private final int set = waitableSetNew();
+                        private final ArrayList<Waitable> pending = new ArrayList<>();
+                        private final ArrayList<Waitable> ready = new ArrayList<>();
+
+                        public WaitableSet add(Waitable waitable) {
+                            if (waitable.isDone()) {
+                                ready.add(waitable);
+                            } else {
+                                waitableJoin(waitable.waitableHandle(), set);
+                                pending.add(waitable);
+                            }
+                            return this;
                         }
 
-                        int set = waitableSetNew();
-                        Address event = Memory.malloc(8, 4);
-                        try {
-                            waitableJoin(subtask, set);
-                            while (state < SUBTASK_RETURNED) {
-                                int code = waitableSetWait(set, event.toInt());
-                                if (code == EVENT_SUBTASK && event.getInt() == subtask) {
-                                    state = event.add(4).getInt() & 0xf;
-                                }
+                        // Blocks until one of the added operations finishes and returns it.
+                        public Waitable next() {
+                            if (!ready.isEmpty()) {
+                                return ready.remove(0);
                             }
-                            waitableJoin(subtask, 0);
-                            subtaskDrop(subtask);
-                        } finally {
-                            Memory.free(event, 8, 4);
+                            if (pending.isEmpty()) {
+                                throw new IllegalStateException("no pending operations");
+                            }
+                            Address event = Memory.malloc(8, 4);
+                            try {
+                                while (true) {
+                                    int code = waitableSetWait(set, event.toInt());
+                                    int handle = event.getInt();
+                                    int payload = event.add(4).getInt();
+                                    for (Waitable waitable : pending) {
+                                        if (waitable.waitableHandle() == handle && waitable.waitableEvent() == code) {
+                                            if (waitable.complete(payload)) {
+                                                waitableJoin(handle, 0);
+                                                pending.remove(waitable);
+                                                return waitable;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            } finally {
+                                Memory.free(event, 8, 4);
+                            }
+                        }
+
+                        @Override
+                        public void close() {
+                            for (Waitable waitable : pending) {
+                                waitableJoin(waitable.waitableHandle(), 0);
+                            }
+                            pending.clear();
                             waitableSetDrop(set);
                         }
+                    }
+
+                    // Blocks until one of the operations finishes and returns it.
+                    public static Waitable waitAny(java.util.List<? extends Waitable> waitables) {
+                        try (WaitableSet set = new WaitableSet()) {
+                            for (Waitable waitable : waitables) {
+                                set.add(waitable);
+                            }
+                            return set.next();
+                        }
+                    }
+
+                    // Blocks until every operation has finished.
+                    public static void waitAll(java.util.List<? extends Waitable> waitables) {
+                        try (WaitableSet set = new WaitableSet()) {
+                            int count = 0;
+                            for (Waitable waitable : waitables) {
+                                set.add(waitable);
+                                count++;
+                            }
+                            for (int i = 0; i < count; i++) {
+                                set.next();
+                            }
+                        }
+                    }
+
+                    public static void awaitOne(Waitable waitable) {
+                        try (WaitableSet set = new WaitableSet()) {
+                            set.add(waitable).next();
+                        }
+                    }
+
+                    public interface Finisher<T> {
+                        T finish();
+                    }
+
+                    // An async import call that has been started but not yet awaited.
+                    public static final class Subtask<T> implements Waitable {
+                        private final int handle;
+                        private int state;
+                        private final Finisher<T> finisher;
+                        private boolean finished;
+
+                        public Subtask(int packed, Finisher<T> finisher) {
+                            this.state = packed & 0xf;
+                            this.handle = packed >>> 4;
+                            this.finisher = finisher;
+                        }
+
+                        @Override
+                        public int waitableHandle() {
+                            return handle;
+                        }
+
+                        @Override
+                        public int waitableEvent() {
+                            return EVENT_SUBTASK;
+                        }
+
+                        @Override
+                        public boolean isDone() {
+                            return handle == 0 || state >= SUBTASK_RETURNED;
+                        }
+
+                        @Override
+                        public boolean complete(int payload) {
+                            state = payload & 0xf;
+                            return state >= SUBTASK_RETURNED;
+                        }
+
+                        // Blocks until the call returns and yields its result.
+                        public T await() {
+                            if (finished) {
+                                throw new IllegalStateException("subtask already awaited");
+                            }
+                            finished = true;
+                            if (!isDone()) {
+                                awaitOne(this);
+                            }
+                            if (handle != 0) {
+                                subtaskDrop(handle);
+                            }
+                            return finisher.finish();
+                        }
+                    }
+
+                    public static void awaitSubtask(int packed) {
+                        new Subtask<Void>(packed, () -> null).await();
                     }
 
                     public static final int EVENT_STREAM_READ = 2;
                     public static final int EVENT_STREAM_WRITE = 3;
                     public static final int EVENT_FUTURE_READ = 4;
                     public static final int EVENT_FUTURE_WRITE = 5;
-
-                    // Blocks until a future/stream read or write started with a packed status completes
-                    // and returns the final packed status.
-                    public static int awaitTransfer(int handle, int packed, int eventCode) {
-                        if (packed != -1) {
-                            return packed;
-                        }
-
-                        int set = waitableSetNew();
-                        Address event = Memory.malloc(8, 4);
-                        try {
-                            waitableJoin(handle, set);
-                            while (true) {
-                                int code = waitableSetWait(set, event.toInt());
-                                if (code == eventCode && event.getInt() == handle) {
-                                    int result = event.add(4).getInt();
-                                    waitableJoin(handle, 0);
-                                    return result;
-                                }
-                            }
-                        } finally {
-                            Memory.free(event, 8, 4);
-                            waitableSetDrop(set);
-                        }
-                    }
                 }
                 "#,
             );
@@ -1260,15 +1362,39 @@ impl InterfaceGenerator<'_> {
 
         let sig = self.sig_string(func, false);
 
-        let code = format!(
+        let qualifier = self.r#gen.qualifier();
+        let (blocking_src, subtask_src) = match src.split(SPLIT).collect::<Vec<_>>()[..] {
+            [before, status, after] => {
+                let tail = if func.result.is_none() { "return null;" } else { "" };
+                (
+                    format!("{before}{qualifier}Async.awaitSubtask({status});{after}"),
+                    Some(format!(
+                        "{before}return new {qualifier}Async.Subtask<>({status}, () -> {{ {after} {tail} }});"
+                    )),
+                )
+            }
+            _ => (src.to_string(), None),
+        };
+
+        let mut code = format!(
             r#"@Import(name = "{import_prefix}{name}", module = "{module}")
                private static native {result_type} wasmImport{camel_name}({params});
 
                {sig} {{
-                   {cleanup_list} {src}
+                   {cleanup_list} {blocking_src}
                }}
             "#
         );
+        if let Some(subtask_src) = subtask_src {
+            let sig = self.sig_string_with(func, false, true);
+            code.push_str(&format!(
+                "
+               {sig} {{
+                   {cleanup_list} {subtask_src}
+               }}
+            "
+            ));
+        }
         self.push_member(func, &code);
     }
 
@@ -1602,6 +1728,11 @@ impl InterfaceGenerator<'_> {
     }
 
     fn sig_string(&mut self, func: &Function, qualifier: bool) -> String {
+        self.sig_string_with(func, qualifier, false)
+    }
+
+    // With `subtask`, the signature is that of the non-blocking `<name>Async` variant of an async import.
+    fn sig_string_with(&mut self, func: &Function, qualifier: bool, subtask: bool) -> String {
         let is_method = Self::is_method(func);
         let name = match (&func.kind, resource_name(self.resolve, func)) {
             (FunctionKind::Freestanding | FunctionKind::AsyncFreestanding, _) => {
@@ -1619,9 +1750,18 @@ impl InterfaceGenerator<'_> {
             _ => member_name(func).to_java_ident(),
         };
 
-        let result_type = match &func.result {
-            None => "void".into(),
-            Some(ty) => self.type_name_with_qualifier(ty, qualifier),
+        let name = if subtask { format!("{name}Async") } else { name };
+
+        let result_type = match (&func.result, subtask) {
+            (None, false) => "void".into(),
+            (Some(ty), false) => self.type_name_with_qualifier(ty, qualifier),
+            (result, true) => {
+                let boxed = match result {
+                    None => "Void".to_owned(),
+                    Some(ty) => self.type_name_boxed(ty, true),
+                };
+                format!("{}Async.Subtask<{boxed}>", self.r#gen.qualifier())
+            }
         };
 
         let params = func
@@ -2836,7 +2976,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
                 if self.async_import {
                     let status = results.last().unwrap();
-                    uwriteln!(self.src, "{qualifier}Async.awaitSubtask({status});");
+                    uwriteln!(self.src, "{SPLIT}{status}{SPLIT}");
                 }
             }
 
@@ -3430,6 +3570,8 @@ fn member_name(func: &Function) -> String {
         None => func.item_name().to_string(),
     }
 }
+
+const SPLIT: &str = "/*SPLIT*/";
 
 fn resource_name(resolve: &Resolve, func: &Function) -> Option<String> {
     InterfaceGenerator::resource_of(func).map(|id| resolve.types[id].name.clone().unwrap())
