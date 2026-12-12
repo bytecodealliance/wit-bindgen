@@ -13,7 +13,7 @@ use wit_bindgen_core::{
     abi::{self, AbiVariant, Bindgen, Bitcast, Instruction, LiftLower, WasmType},
     uwrite, uwriteln,
     wit_parser::{
-        Alignment, ArchitectureSize, Docs, Enum, Flags, FlagsRepr, Function, FunctionKind, Int,
+        Alignment, ArchitectureSize, Docs, Enum, Flags, FlagsRepr, Function, FunctionKind, Handle, Int,
         InterfaceId, Record, Resolve, Result_, SizeAlign, Tuple, Type, TypeDef, TypeDefKind,
         TypeId, TypeOwner, Variant, WorldId, WorldKey,
     },
@@ -63,6 +63,8 @@ pub struct TeaVmJava {
     tuple_counts: HashSet<usize>,
     needs_cleanup: bool,
     needs_async: bool,
+    needs_resources: bool,
+    resources: HashMap<TypeId, Direction>,
     needs_result: bool,
     interface_fragments: HashMap<String, Vec<InterfaceFragment>>,
     world_fragments: Vec<InterfaceFragment>,
@@ -80,6 +82,8 @@ impl TeaVmJava {
         resolve: &'a Resolve,
         world: WorldId,
         name: &'a str,
+        direction: Direction,
+        wit_module: &str,
     ) -> InterfaceGenerator<'a> {
         InterfaceGenerator {
             src: String::new(),
@@ -88,6 +92,9 @@ impl TeaVmJava {
             resolve,
             world,
             name,
+            direction,
+            wit_module: wit_module.to_owned(),
+            resource_defs: Vec::new(),
         }
     }
 }
@@ -110,7 +117,13 @@ impl WorldGenerator for TeaVmJava {
         let name = interface_name(resolve, key, Direction::Import);
         self.interface_names.insert(id, name.clone());
         let world = self.world.unwrap();
-        let mut r#gen = self.interface(resolve, world, &name);
+        let mut r#gen = self.interface(
+            resolve,
+            world,
+            &name,
+            Direction::Import,
+            &resolve.name_world_key(key),
+        );
         r#gen.types(id);
 
         for (_, func) in resolve.interfaces[id].functions.iter() {
@@ -130,7 +143,7 @@ impl WorldGenerator for TeaVmJava {
         _files: &mut Files,
     ) -> Result<()> {
         let name = world_name(resolve, world);
-        let mut r#gen = self.interface(resolve, world, &name);
+        let mut r#gen = self.interface(resolve, world, &name, Direction::Import, "$root");
 
         for (_, func) in funcs {
             r#gen.import("$root", func);
@@ -150,7 +163,13 @@ impl WorldGenerator for TeaVmJava {
         let name = interface_name(resolve, key, Direction::Export);
         self.interface_names.insert(id, name.clone());
         let world = self.world.unwrap();
-        let mut r#gen = self.interface(resolve, world, &name);
+        let mut r#gen = self.interface(
+            resolve,
+            world,
+            &name,
+            Direction::Export,
+            &resolve.name_world_key(key),
+        );
         r#gen.types(id);
 
         for (_, func) in resolve.interfaces[id].functions.iter() {
@@ -169,7 +188,7 @@ impl WorldGenerator for TeaVmJava {
         _files: &mut Files,
     ) -> Result<()> {
         let name = world_name(resolve, world);
-        let mut r#gen = self.interface(resolve, world, &name);
+        let mut r#gen = self.interface(resolve, world, &name, Direction::Export, "$root");
 
         for (_, func) in funcs {
             r#gen.export(None, func);
@@ -187,7 +206,7 @@ impl WorldGenerator for TeaVmJava {
         _files: &mut Files,
     ) -> Result<()> {
         let name = world_name(resolve, world);
-        let mut r#gen = self.interface(resolve, world, &name);
+        let mut r#gen = self.interface(resolve, world, &name, Direction::Import, "$root");
 
         for (ty_name, ty) in types {
             r#gen.define_type(ty_name, *ty);
@@ -437,6 +456,33 @@ impl WorldGenerator for TeaVmJava {
             );
         }
 
+        if self.needs_resources {
+            src.push_str(
+                r#"
+                public static final class ResourceTable {
+                    private ResourceTable() {}
+
+                    private static final HashMap<Integer, Object> TABLE = new HashMap<>();
+                    private static int next = 1;
+
+                    public static int add(Object value) {
+                        int rep = next++;
+                        TABLE.put(rep, value);
+                        return rep;
+                    }
+
+                    public static Object get(int rep) {
+                        return TABLE.get(rep);
+                    }
+
+                    public static Object remove(int rep) {
+                        return TABLE.remove(rep);
+                    }
+                }
+                "#,
+            );
+        }
+
         if self.needs_async {
             src.push_str(
                 r#"
@@ -599,6 +645,15 @@ struct InterfaceGenerator<'a> {
     resolve: &'a Resolve,
     world: WorldId,
     name: &'a str,
+    direction: Direction,
+    wit_module: String,
+    resource_defs: Vec<ResourceDef>,
+}
+
+struct ResourceDef {
+    id: TypeId,
+    name: String,
+    body: String,
 }
 
 impl InterfaceGenerator<'_> {
@@ -618,7 +673,180 @@ impl InterfaceGenerator<'_> {
         }
     }
 
-    fn add_interface_fragment(self) {
+    // Java forbids a nested class named like its enclosing class.
+    fn type_ident(&self, owner: &str, name: &str) -> String {
+        let ident = name.to_upper_camel_case();
+        if owner.rsplit('.').next() == Some(ident.as_str()) {
+            format!("{ident}_")
+        } else {
+            ident
+        }
+    }
+
+    fn resource_of(func: &Function) -> Option<TypeId> {
+        match func.kind {
+            FunctionKind::Method(id)
+            | FunctionKind::Static(id)
+            | FunctionKind::Constructor(id)
+            | FunctionKind::AsyncMethod(id)
+            | FunctionKind::AsyncStatic(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn push_member(&mut self, func: &Function, code: &str) {
+        match Self::resource_of(func) {
+            Some(id) => self
+                .resource_defs
+                .iter_mut()
+                .find(|def| def.id == id)
+                .expect("resource defined before its functions")
+                .body
+                .push_str(code),
+            None => self.src.push_str(code),
+        }
+    }
+
+    fn is_method(func: &Function) -> bool {
+        matches!(func.kind, FunctionKind::Method(_) | FunctionKind::AsyncMethod(_))
+    }
+
+    fn flush_resources(&mut self) {
+        let defs = mem::take(&mut self.resource_defs);
+        for ResourceDef { id, name, body } in defs {
+            let class = self.resource_class(id, &name, &body);
+            self.src.push_str(&class);
+        }
+    }
+
+    fn resource_class(&mut self, id: TypeId, name: &str, body: &str) -> String {
+        let java_name = self.type_ident(self.name, name);
+        let world = self.r#gen.qualifier();
+        let module = self.wit_module.clone();
+        match self.direction {
+            Direction::Import => format!(
+                r#"
+                public static final class {java_name} implements AutoCloseable {{
+                    private int handle;
+                    private final boolean owned;
+
+                    private {java_name}(int handle, boolean owned) {{
+                        this.handle = handle;
+                        this.owned = owned;
+                    }}
+
+                    public static {java_name} fromOwn(int handle) {{
+                        return new {java_name}(handle, true);
+                    }}
+
+                    public static {java_name} fromBorrow(int handle) {{
+                        return new {java_name}(handle, false);
+                    }}
+
+                    public int takeHandle() {{
+                        int result = handle;
+                        handle = 0;
+                        return result;
+                    }}
+
+                    public int borrowHandle() {{
+                        if (handle == 0) {{
+                            throw new IllegalStateException("resource handle already consumed");
+                        }}
+                        return handle;
+                    }}
+
+                    @Import(name = "[resource-drop]{name}", module = "{module}")
+                    private static native void wasmResourceDrop(int handle);
+
+                    @Override
+                    public void close() {{
+                        if (owned && handle != 0) {{
+                            int h = handle;
+                            handle = 0;
+                            wasmResourceDrop(h);
+                        }}
+                    }}
+
+                    {body}
+                }}
+                "#
+            ),
+            Direction::Export => {
+                let dtor = if module == "$root" {
+                    format!("[dtor]{name}")
+                } else {
+                    format!("{module}#[dtor]{name}")
+                };
+                let _ = id;
+                format!(
+                    r#"
+                    public static abstract class {java_name} {{
+                        private int handle;
+                        private int rep;
+
+                        protected {java_name}() {{}}
+
+                        public static {java_name} fromOwn(int handle) {{
+                            {java_name} value = ({java_name}) {world}ResourceTable.get(wasmResourceRep(handle));
+                            value.handle = handle;
+                            return value;
+                        }}
+
+                        public static {java_name} fromBorrow(int rep) {{
+                            return ({java_name}) {world}ResourceTable.get(rep);
+                        }}
+
+                        public final int takeHandle() {{
+                            if (rep == 0) {{
+                                rep = {world}ResourceTable.add(this);
+                            }}
+                            return wasmResourceNew(rep);
+                        }}
+
+                        public final int borrowHandle() {{
+                            throw new UnsupportedOperationException(
+                                "borrowing a locally defined resource across an import is not supported");
+                        }}
+
+                        @Import(name = "[resource-new]{name}", module = "[export]{module}")
+                        private static native int wasmResourceNew(int rep);
+
+                        @Import(name = "[resource-rep]{name}", module = "[export]{module}")
+                        private static native int wasmResourceRep(int handle);
+
+                        @Import(name = "[resource-drop]{name}", module = "[export]{module}")
+                        private static native void wasmResourceDrop(int handle);
+
+                        public final void close() {{
+                            if (handle != 0) {{
+                                int h = handle;
+                                handle = 0;
+                                wasmResourceDrop(h);
+                            }}
+                        }}
+
+                        protected void onDrop() {{}}
+
+                        @Export(name = "{dtor}")
+                        private static void wasmDtor(int rep) {{
+                            Object value = {world}ResourceTable.remove(rep);
+                            if (value != null) {{
+                                (({java_name}) value).handle = 0;
+                                (({java_name}) value).onDrop();
+                            }}
+                        }}
+
+                        {body}
+                    }}
+                    "#
+                )
+            }
+        }
+    }
+
+    fn add_interface_fragment(mut self) {
+        self.flush_resources();
         self.r#gen
             .interface_fragments
             .entry(self.name.to_owned())
@@ -629,7 +857,8 @@ impl InterfaceGenerator<'_> {
             });
     }
 
-    fn add_world_fragment(self) {
+    fn add_world_fragment(mut self) {
+        self.flush_resources();
         self.r#gen.world_fragments.push(InterfaceFragment {
             src: self.src,
             stub: self.stub,
@@ -637,16 +866,32 @@ impl InterfaceGenerator<'_> {
     }
 
     fn import(&mut self, module: &str, func: &Function) {
-        if !matches!(func.kind, FunctionKind::Freestanding | FunctionKind::AsyncFreestanding) {
-            todo!("resources");
+        if matches!(
+            func.kind,
+            FunctionKind::Getter
+                | FunctionKind::Setter
+                | FunctionKind::MethodGetter(_)
+                | FunctionKind::MethodSetter(_)
+                | FunctionKind::StaticGetter(_)
+                | FunctionKind::StaticSetter(_)
+        ) {
+            todo!("property accessors");
         }
 
+        let is_method = Self::is_method(func);
         let mut bindgen = FunctionBindgen::new(
             self,
             &func.name,
             func.params
                 .iter()
-                .map(|param| param.name.to_java_ident())
+                .enumerate()
+                .map(|(i, param)| {
+                    if is_method && i == 0 {
+                        "this".to_owned()
+                    } else {
+                        param.name.to_java_ident()
+                    }
+                })
                 .collect(),
         );
 
@@ -709,8 +954,7 @@ impl InterfaceGenerator<'_> {
 
         let sig = self.sig_string(func, false);
 
-        uwrite!(
-            self.src,
+        let code = format!(
             r#"@Import(name = "{import_prefix}{name}", module = "{module}")
                private static native {result_type} wasmImport{camel_name}({params});
 
@@ -719,6 +963,7 @@ impl InterfaceGenerator<'_> {
                }}
             "#
         );
+        self.push_member(func, &code);
     }
 
     fn export(&mut self, interface_name: Option<&str>, func: &Function) {
@@ -855,7 +1100,11 @@ impl InterfaceGenerator<'_> {
             );
         }
 
-        if self.r#gen.opts.generate_stub {
+        if Self::is_method(func) {
+            let sig = self.sig_string(func, false);
+            let sig = sig.replacen("public ", "public abstract ", 1);
+            self.push_member(func, &format!("{sig};\n"));
+        } else if self.r#gen.opts.generate_stub {
             let sig = self.sig_string(func, true);
 
             uwrite!(
@@ -937,12 +1186,25 @@ impl InterfaceGenerator<'_> {
 
                         format!("{}Result<{ok}, {err}>", self.r#gen.qualifier())
                     }
+                    TypeDefKind::Handle(Handle::Own(id) | Handle::Borrow(id)) => {
+                        self.type_name_with_qualifier(&Type::Id(*id), qualifier)
+                    }
                     _ => {
                         if let Some(name) = &ty.name {
+                            let owner = match &ty.owner {
+                                TypeOwner::Interface(id) => self
+                                    .r#gen
+                                    .interface_names
+                                    .get(id)
+                                    .map(|n| n.as_str())
+                                    .unwrap_or(self.name),
+                                _ => self.name,
+                            }
+                            .to_string();
                             format!(
                                 "{}{}",
                                 self.qualifier(qualifier, ty),
-                                name.to_upper_camel_case()
+                                self.type_ident(&owner, name)
                             )
                         } else {
                             unreachable!()
@@ -1011,7 +1273,23 @@ impl InterfaceGenerator<'_> {
     }
 
     fn sig_string(&mut self, func: &Function, qualifier: bool) -> String {
-        let name = func.name.to_java_ident();
+        let is_method = Self::is_method(func);
+        let name = match (&func.kind, resource_name(self.resolve, func)) {
+            (FunctionKind::Freestanding | FunctionKind::AsyncFreestanding, _) => {
+                func.name.to_java_ident()
+            }
+            (FunctionKind::Method(_) | FunctionKind::AsyncMethod(_), _) => {
+                func.item_name().to_java_ident()
+            }
+            // Exported statics and constructors are implemented by static
+            // functions in the `*Impl` class, so they need unique names.
+            (_, Some(resource)) if self.direction == Direction::Export => format!(
+                "{}{}",
+                resource.to_lower_camel_case(),
+                func.item_name().to_upper_camel_case()
+            ),
+            _ => func.item_name().to_java_ident(),
+        };
 
         let result_type = match &func.result {
             None => "void".into(),
@@ -1021,6 +1299,7 @@ impl InterfaceGenerator<'_> {
         let params = func
             .params
             .iter()
+            .skip(usize::from(is_method))
             .map(|param| {
                 let ty = self.type_name_with_qualifier(&param.ty, qualifier);
                 let name = param.name.to_java_ident();
@@ -1029,7 +1308,8 @@ impl InterfaceGenerator<'_> {
             .collect::<Vec<_>>()
             .join(", ");
 
-        format!("public static {result_type} {name}({params})")
+        let modifier = if is_method { "public" } else { "public static" };
+        format!("{modifier} {result_type} {name}({params})")
     }
 }
 
@@ -1041,7 +1321,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
     fn type_record(&mut self, _id: TypeId, name: &str, record: &Record, docs: &Docs) {
         self.print_docs(docs);
 
-        let name = name.to_upper_camel_case();
+        let name = self.type_ident(self.name, name);
 
         let parameters = record
             .fields
@@ -1098,14 +1378,20 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
     }
 
     fn type_resource(&mut self, id: TypeId, name: &str, docs: &Docs) {
-        _ = (id, name, docs);
-        todo!()
+        _ = docs;
+        self.r#gen.needs_resources = true;
+        self.r#gen.resources.insert(id, self.direction);
+        self.resource_defs.push(ResourceDef {
+            id,
+            name: name.to_owned(),
+            body: String::new(),
+        });
     }
 
     fn type_flags(&mut self, _id: TypeId, name: &str, flags: &Flags, docs: &Docs) {
         self.print_docs(docs);
 
-        let name = name.to_upper_camel_case();
+        let name = self.type_ident(self.name, name);
 
         let ty = match flags.repr() {
             FlagsRepr::U8 => "byte",
@@ -1156,7 +1442,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
     fn type_variant(&mut self, _id: TypeId, name: &str, variant: &Variant, docs: &Docs) {
         self.print_docs(docs);
 
-        let name = name.to_upper_camel_case();
+        let name = self.type_ident(self.name, name);
         let tag_type = int_type(variant.tag());
 
         let constructors = variant
@@ -1250,7 +1536,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
     fn type_enum(&mut self, _id: TypeId, name: &str, enum_: &Enum, docs: &Docs) {
         self.print_docs(docs);
 
-        let name = name.to_upper_camel_case();
+        let name = self.type_ident(self.name, name);
 
         let cases = enum_
             .cases
@@ -1620,7 +1906,23 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 }
             },
 
-            Instruction::HandleLower { .. } | Instruction::HandleLift { .. } => todo!(),
+            Instruction::HandleLower { handle, .. } => {
+                let method = match handle {
+                    Handle::Own(_) => "takeHandle",
+                    Handle::Borrow(_) => "borrowHandle",
+                };
+                results.push(format!("({}).{method}()", operands[0]));
+            }
+
+            Instruction::HandleLift { handle, .. } => {
+                let (Handle::Own(resource) | Handle::Borrow(resource)) = handle;
+                let method = match handle {
+                    Handle::Own(_) => "fromOwn",
+                    Handle::Borrow(_) => "fromBorrow",
+                };
+                let ty = self.r#gen.type_name(&Type::Id(*resource));
+                results.push(format!("{ty}.{method}({})", operands[0]));
+            }
 
             Instruction::RecordLower { record, .. } => {
                 let op = &operands[0];
@@ -2242,14 +2544,32 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 };
 
                 let module = self.r#gen.name;
-                let name = func.name.to_java_ident();
+                let resource = resource_name(self.r#gen.resolve, func);
 
-                let args = operands.join(", ");
+                let call = match (&func.kind, &resource) {
+                    (FunctionKind::Method(_) | FunctionKind::AsyncMethod(_), _) => {
+                        let name = func.item_name().to_java_ident();
+                        let args = operands[1..].join(", ");
+                        format!("({}).{name}({args})", operands[0])
+                    }
+                    (_, Some(resource)) => {
+                        let name = format!(
+                            "{}{}",
+                            resource.to_lower_camel_case(),
+                            func.item_name().to_upper_camel_case()
+                        );
+                        format!("{module}Impl.{name}({})", operands.join(", "))
+                    }
+                    _ => {
+                        let name = func.name.to_java_ident();
+                        format!("{module}Impl.{name}({})", operands.join(", "))
+                    }
+                };
 
                 uwrite!(
                     self.src,
                     "
-                    {assignment}{module}Impl.{name}({args});
+                    {assignment}{call};
                     {destructure}
                     "
                 );
@@ -2757,6 +3077,10 @@ fn indent(code: &str) -> String {
         indented.push('\n');
     }
     indented
+}
+
+fn resource_name(resolve: &Resolve, func: &Function) -> Option<String> {
+    InterfaceGenerator::resource_of(func).map(|id| resolve.types[id].name.clone().unwrap())
 }
 
 fn is_primitive(ty: &Type) -> bool {

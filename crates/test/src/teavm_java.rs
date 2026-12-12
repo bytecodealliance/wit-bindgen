@@ -129,41 +129,17 @@ impl LanguageMethods for TeavmJava {
                     | "simple-pending-import.wit"
                     | "simple-yield.wit"
                     | "async-export-result.wit"
+                    | "async-trait-function.wit"
+                    | "async-resource-func.wit"
             ))
             || config.error_context
-            // TODO: implement resource support, multiversion packages, and
+            // TODO: implement multiversion packages, and
             // world/type name disambiguation, then remove these exclusions:
             || matches!(
                 name,
-                "resources.wit"
-                    | "resource-alias.wit"
-                    | "return-resource-from-export.wit"
-                    | "import-and-export-resource.wit"
-                    | "import-and-export-resource-alias.wit"
-                    | "resources-with-lists.wit"
-                    | "resource-local-alias.wit"
-                    | "resource-local-alias-borrow.wit"
-                    | "resource-local-alias-borrow-import.wit"
-                    | "resource-borrow-in-record.wit"
-                    | "resource-borrow-in-record-export.wit"
-                    | "resource-own-in-other-interface.wit"
-                    | "resources-in-aggregates.wit"
-                    | "resource-fallible-constructor.wit"
-                    | "more-variants.wit"
-                    | "issue668.wit"
-                    | "issue929.wit"
-                    | "issue929-no-import.wit"
-                    | "issue929-no-export.wit"
-                    | "issue929-only-methods.wit"
-                    | "issue1466.wit"
-                    | "issue1615-declaration-order.wit"
-                    | "issue1642.wit"
-                    | "issue1658.wit"
-                    | "issue-1658.wit"
-                    | "resource-record-cycle.wit"
+                "issue1615-declaration-order.wit"
                     | "issue1703.wit"
                     | "issue1731.wit"
-                    | "same-names5.wit"
                     | "multiversion"
             )
     }
