@@ -11,6 +11,7 @@
                     protected abstract int align();
                     protected abstract ArrayList<Cleanup> lower(T value, int ptr);
                     protected abstract T lift(int ptr);
+                    protected abstract void dropUnsent(int ptr);
 
                     // Creates a connected writer/reader pair.
                     public final FuturePair<T> create() {
@@ -214,6 +215,9 @@
                             }
                             finished = true;
                             int code = status & 0xf;
+                            if (code != 0) {
+                                vtable.dropUnsent(buffer.toInt());
+                            }
                             for (Cleanup c : cleanup) {
                                 Memory.free(Address.fromInt(c.address), c.size, c.align);
                             }
@@ -238,6 +242,7 @@
                     protected abstract int align();
                     protected abstract ArrayList<Cleanup> lower(T value, int ptr);
                     protected abstract T lift(int ptr);
+                    protected abstract void dropUnsent(int ptr);
 
                     // Creates a connected writer/reader pair.
                     public final StreamPair<T> create() {
@@ -454,12 +459,17 @@
                                 throw new IllegalStateException("operation already finished");
                             }
                             finished = true;
-                            int code = status & 0xf;
+                            int written = status >>> 4;
+                            if (vtable.size() > 0) {
+                                for (int i = written; i < size / vtable.size(); i++) {
+                                    vtable.dropUnsent(buffer.toInt() + i * vtable.size());
+                                }
+                            }
                             for (Cleanup c : cleanup) {
                                 Memory.free(Address.fromInt(c.address), c.size, c.align);
                             }
                             Memory.free(buffer, size, vtable.align());
-                            return status >>> 4;
+                            return written;
                         }
                     }
                 }

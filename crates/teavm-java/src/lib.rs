@@ -953,7 +953,7 @@ impl InterfaceGenerator<'_> {
             }
 
             self.qualify_all = true;
-            let (size, align, lower, lift) = if let Some(ty) = payload {
+            let (size, align, lower, lift, drop_unsent) = if let Some(ty) = payload {
                 let ty = &ty;
                 let size = self.r#gen.sizes.size(ty).size_wasm32();
                 let align = self.r#gen.sizes.align(ty).align_wasm32();
@@ -1007,13 +1007,24 @@ impl InterfaceGenerator<'_> {
                      return payloadValue;",
                     dealloc.src
                 );
-                (size, align, lower, lift)
+                let mut unsent = FunctionBindgen::new(self, "", Box::new([]));
+                unsent.keep_memory = true;
+                abi::deallocate_lists_and_own_in_types(
+                    unsent.r#gen.resolve,
+                    unsent.r#gen.world,
+                    std::slice::from_ref(ty),
+                    &["ptr".to_string()],
+                    true,
+                    &mut unsent,
+                );
+                (size, align, lower, lift, unsent.src.to_string())
             } else {
                 (
                     0,
                     1,
                     String::new(),
                     format!("return {}Tuple0.INSTANCE;", self.r#gen.qualifier()),
+                    String::new(),
                 )
             };
 
@@ -1071,6 +1082,11 @@ impl InterfaceGenerator<'_> {
 
                     @Override protected {element} lift(int ptr) {{
                         {lift}
+                    }}
+
+                    // Drops the handles in a lowered value that was never transferred.
+                    @Override protected void dropUnsent(int ptr) {{
+                        {drop_unsent}
                     }}
                 }}
                 "
@@ -2049,6 +2065,8 @@ struct BlockStorage {
 }
 
 struct FunctionBindgen<'a, 'b> {
+    // When set, deallocation only drops handles and leaves memory to the caller.
+    keep_memory: bool,
     r#gen: &'b mut InterfaceGenerator<'a>,
     func_name: &'b str,
     params: Box<[String]>,
@@ -2081,6 +2099,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             payloads: Vec::new(),
             cleanup: Vec::new(),
             needs_cleanup_list: false,
+            keep_memory: false,
             async_import: false,
             async_has_result: false,
             task_return: None,
@@ -3164,6 +3183,8 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
             Instruction::Malloc { .. } => unimplemented!(),
 
+            Instruction::GuestDeallocate { .. } if self.keep_memory => {}
+
             Instruction::GuestDeallocate { size, align } => {
                 uwriteln!(
                     self.src,
@@ -3173,6 +3194,8 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     align = align.align_wasm32()
                 )
             }
+
+            Instruction::GuestDeallocateString if self.keep_memory => {}
 
             Instruction::GuestDeallocateString => uwriteln!(
                 self.src,
@@ -3240,10 +3263,12 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     );
                 }
 
-                uwriteln!(
-                    self.src,
-                    "{qualifier}Memory.free(Address.fromInt({address}), ({length}) * {size}, {align});"
-                );
+                if !self.keep_memory {
+                    uwriteln!(
+                        self.src,
+                        "{qualifier}Memory.free(Address.fromInt({address}), ({length}) * {size}, {align});"
+                    );
+                }
             }
 
             Instruction::GuestDeallocateMap { key, value } => {
@@ -3279,10 +3304,12 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     );
                 }
 
-                uwriteln!(
-                    self.src,
-                    "{qualifier}Memory.free(Address.fromInt({address}), ({length}) * {size}, {align});"
-                );
+                if !self.keep_memory {
+                    uwriteln!(
+                        self.src,
+                        "{qualifier}Memory.free(Address.fromInt({address}), ({length}) * {size}, {align});"
+                    );
+                }
             }
 
             Instruction::Flush { amt } => {
@@ -3325,7 +3352,9 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 ))
             }
 
-            Instruction::DropHandle { .. } => todo!(),
+            Instruction::DropHandle { .. } => {
+                uwriteln!(self.src, "({}).close();", operands[0]);
+            }
 
             Instruction::AsyncTaskReturn { params, .. } => {
                 if self.async_import {
