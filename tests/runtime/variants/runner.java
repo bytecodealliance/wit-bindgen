@@ -1,5 +1,6 @@
 package wit.worlds;
 
+import java.util.Optional;
 import wit.imports.test.variants.ToTest;
 import wit.worlds.Runner.Result;
 import wit.worlds.Runner.Tuple0;
@@ -9,9 +10,9 @@ import wit.worlds.Runner.Tuple6;
 
 public class RunnerImpl {
     public static void run() {
-        expect(ToTest.roundtripOption(1.0F) == (byte) 1);
-        expect(ToTest.roundtripOption(null) == null);
-        expect(ToTest.roundtripOption(2.0F) == (byte) 2);
+        expect(ToTest.roundtripOption(Optional.of(1.0F)).get() == (byte) 1);
+        expect(!ToTest.roundtripOption(Optional.empty()).isPresent());
+        expect(ToTest.roundtripOption(Optional.of(2.0F)).get() == (byte) 2);
 
         {
             Result<Double, Byte> r = ToTest.roundtripResult(Result.ok(2));
@@ -94,7 +95,7 @@ public class RunnerImpl {
             expect(r.f3.tag == ToTest.Z4.B);
         }
 
-        ToTest.variantTypedefs(null, false, Result.err(Tuple0.INSTANCE));
+        ToTest.variantTypedefs(Optional.empty(), false, Result.err(Tuple0.INSTANCE));
 
         {
             Tuple3<Boolean, Result<Tuple0, Tuple0>, ToTest.MyErrno> r =

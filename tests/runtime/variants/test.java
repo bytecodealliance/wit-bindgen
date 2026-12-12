@@ -1,5 +1,6 @@
 package wit.exports.test.variants;
 
+import java.util.Optional;
 import wit.worlds.Test.Result;
 import wit.worlds.Test.Tuple0;
 import wit.worlds.Test.Tuple3;
@@ -7,8 +8,8 @@ import wit.worlds.Test.Tuple4;
 import wit.worlds.Test.Tuple6;
 
 public class ToTestImpl {
-    public static Byte roundtripOption(Float a) {
-        return a == null ? null : (byte) (float) a;
+    public static Optional<Byte> roundtripOption(Optional<Float> a) {
+        return a.map(v -> (byte) (float) v);
     }
 
     public static Result<Double, Byte> roundtripResult(Result<Integer, Float> a) {
@@ -37,7 +38,7 @@ public class ToTestImpl {
         return a;
     }
 
-    public static void variantTypedefs(Integer a, boolean b, Result<Integer, Tuple0> c) {
+    public static void variantTypedefs(Optional<Integer> a, boolean b, Result<Integer, Tuple0> c) {
     }
 
     public static Tuple3<Boolean, Result<Tuple0, Tuple0>, ToTest.MyErrno> variantEnums(

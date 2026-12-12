@@ -1169,7 +1169,10 @@ impl InterfaceGenerator<'_> {
 
                         format!("{}Tuple{count}{params}", self.r#gen.qualifier())
                     }
-                    TypeDefKind::Option(ty) => self.type_name_boxed(ty, qualifier),
+                    TypeDefKind::Option(ty) => format!(
+                        "java.util.Optional<{}>",
+                        self.type_name_boxed(ty, qualifier)
+                    ),
                     TypeDefKind::Result(result) => {
                         self.r#gen.needs_result = true;
                         let mut name = |ty: &Option<Type>| {
@@ -2012,7 +2015,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     let payload = if let Some(ty) = self.r#gen.non_empty_type(ty) {
                         let ty = self.r#gen.type_name(ty);
 
-                        format!("{ty} {payload} = ({ty}) ({op});")
+                        format!("{ty} {payload} = ({op}).get();")
                     } else {
                         String::new()
                     };
@@ -2039,7 +2042,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     r#"
                     {declarations}
 
-                    if (({op}) == null) {{
+                    if (!({op}).isPresent()) {{
                         {none}
                     }} else {{
                         {some}
@@ -2057,9 +2060,14 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 let op = &operands[0];
 
                 let payload = if self.r#gen.non_empty_type(Some(*payload)).is_some() {
-                    some.results.into_iter().next().unwrap()
+                    let boxed = self.r#gen.type_name_boxed(payload, true);
+                    format!(
+                        "java.util.Optional.<{boxed}>of({})",
+                        some.results.into_iter().next().unwrap()
+                    )
                 } else {
-                    "null".into()
+                    let boxed = self.r#gen.type_name_boxed(payload, true);
+                    format!("java.util.Optional.<{boxed}>of({boxed}.INSTANCE)")
                 };
 
                 let some = some.body;
@@ -2071,7 +2079,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
                     switch ({op}) {{
                         case 0: {{
-                            {lifted} = null;
+                            {lifted} = java.util.Optional.empty();
                             break;
                         }}
 
