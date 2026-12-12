@@ -119,14 +119,12 @@ impl LanguageMethods for TeavmJava {
         &self,
         _runner: &Runner,
         name: &str,
-        config: &crate::config::WitConfig,
+        _config: &crate::config::WitConfig,
         _args: &[String],
     ) -> bool {
-        config.error_context
-            
-            // TODO: implement multiversion packages, and
-            // world/type name disambiguation, then remove these exclusions:
-            || matches!(
+        // TODO: implement multiversion packages, and
+        // world/type name disambiguation, then remove these exclusions:
+        matches!(
                 name,
                 "issue1615-declaration-order.wit"
                     | "issue1703.wit"

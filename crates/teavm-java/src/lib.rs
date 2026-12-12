@@ -65,6 +65,7 @@ pub struct TeaVmJava {
     needs_async: bool,
     needs_resources: bool,
     needs_transfers: bool,
+    needs_error_context: bool,
     payload_vtables: HashMap<String, String>,
     payload_vtable_src: String,
     resources: HashMap<TypeId, Direction>,
@@ -579,6 +580,68 @@ impl WorldGenerator for TeaVmJava {
             );
         }
 
+
+        if self.needs_error_context {
+            src.push_str(
+                r#"
+                public static final class ErrorContext implements AutoCloseable {
+                    @Import(name = "[error-context-new-utf8]", module = "$root")
+                    private static native int errorContextNew(int ptr, int len);
+
+                    @Import(name = "[error-context-debug-message-utf8]", module = "$root")
+                    private static native void errorContextDebugMessage(int handle, int retptr);
+
+                    @Import(name = "[error-context-drop]", module = "$root")
+                    private static native void errorContextDrop(int handle);
+
+                    private int handle;
+
+                    private ErrorContext(int handle) {
+                        this.handle = handle;
+                    }
+
+                    public static ErrorContext fromHandle(int handle) {
+                        return new ErrorContext(handle);
+                    }
+
+                    public static ErrorContext create(String message) {
+                        byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
+                        Address address = Memory.malloc(bytes.length, 1);
+                        Memory.putBytes(address, bytes, 0, bytes.length);
+                        int handle = errorContextNew(address.toInt(), bytes.length);
+                        Memory.free(address, bytes.length, 1);
+                        return new ErrorContext(handle);
+                    }
+
+                    public String debugMessage() {
+                        Address ret = Memory.malloc(8, 4);
+                        errorContextDebugMessage(handle, ret.toInt());
+                        Address ptr = Address.fromInt(ret.getInt());
+                        int len = ret.add(4).getInt();
+                        byte[] bytes = new byte[len];
+                        Memory.getBytes(ptr, bytes, 0, len);
+                        Memory.free(ptr, len, 1);
+                        Memory.free(ret, 8, 4);
+                        return new String(bytes, StandardCharsets.UTF_8);
+                    }
+
+                    public int takeHandle() {
+                        int result = handle;
+                        handle = 0;
+                        return result;
+                    }
+
+                    @Override
+                    public void close() {
+                        if (handle != 0) {
+                            errorContextDrop(handle);
+                            handle = 0;
+                        }
+                    }
+                }
+                "#,
+            );
+        }
 
         if self.needs_transfers {
             src.push_str(include_str!("transfers.java"));
@@ -1386,7 +1449,10 @@ impl InterfaceGenerator<'_> {
             Type::F32 => "float".into(),
             Type::F64 => "double".into(),
             Type::String => "String".into(),
-            Type::ErrorContext => todo!("error context type name"),
+            Type::ErrorContext => {
+                self.r#gen.needs_error_context = true;
+                format!("{}ErrorContext", self.r#gen.qualifier())
+            }
             Type::Id(id) => {
                 let ty = &self.resolve.types[*id];
                 match &ty.kind {
@@ -3111,9 +3177,21 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 ))
             }
 
-            Instruction::ErrorContextLower
-            | Instruction::ErrorContextLift
-            | Instruction::DropHandle { .. } => todo!(),
+            Instruction::ErrorContextLower => {
+                self.r#gen.r#gen.needs_error_context = true;
+                results.push(format!("({}).takeHandle()", operands[0]))
+            }
+
+            Instruction::ErrorContextLift => {
+                self.r#gen.r#gen.needs_error_context = true;
+                results.push(format!(
+                    "{}ErrorContext.fromHandle({})",
+                    self.r#gen.r#gen.qualifier(),
+                    operands[0]
+                ))
+            }
+
+            Instruction::DropHandle { .. } => todo!(),
 
             Instruction::AsyncTaskReturn { params, .. } => {
                 if self.async_import {
