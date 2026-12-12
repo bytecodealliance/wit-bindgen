@@ -1657,13 +1657,13 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-teavm-java"
-version = "0.63.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
  "heck",
- "wasm-encoder 0.262.0",
- "wasmparser 0.262.0",
+ "wasm-encoder 0.264.0",
+ "wasmparser 0.264.0",
  "wit-bindgen-core",
 ]
 

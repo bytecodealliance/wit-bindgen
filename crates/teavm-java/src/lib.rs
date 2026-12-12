@@ -57,6 +57,7 @@ struct InterfaceFragment {
 pub struct TeaVmJava {
     opts: Opts,
     name: String,
+    world: Option<WorldId>,
     return_area_size: ArchitectureSize,
     return_area_align: Alignment,
     tuple_counts: HashSet<usize>,
@@ -73,12 +74,18 @@ impl TeaVmJava {
         format!("{}.", self.name)
     }
 
-    fn interface<'a>(&'a mut self, resolve: &'a Resolve, name: &'a str) -> InterfaceGenerator<'a> {
+    fn interface<'a>(
+        &'a mut self,
+        resolve: &'a Resolve,
+        world: WorldId,
+        name: &'a str,
+    ) -> InterfaceGenerator<'a> {
         InterfaceGenerator {
             src: String::new(),
             stub: String::new(),
             r#gen: self,
             resolve,
+            world,
             name,
         }
     }
@@ -87,7 +94,8 @@ impl TeaVmJava {
 impl WorldGenerator for TeaVmJava {
     fn preprocess(&mut self, resolve: &Resolve, world: WorldId) -> Result<()> {
         self.name = world_name(resolve, world);
-        self.sizes.fill(resolve)?;
+        self.world = Some(world);
+        self.sizes.fill(resolve, world)?;
         Ok(())
     }
 
@@ -100,7 +108,8 @@ impl WorldGenerator for TeaVmJava {
     ) -> Result<()> {
         let name = interface_name(resolve, key, Direction::Import);
         self.interface_names.insert(id, name.clone());
-        let mut r#gen = self.interface(resolve, &name);
+        let world = self.world.unwrap();
+        let mut r#gen = self.interface(resolve, world, &name);
         r#gen.types(id);
 
         for (_, func) in resolve.interfaces[id].functions.iter() {
@@ -120,7 +129,7 @@ impl WorldGenerator for TeaVmJava {
         _files: &mut Files,
     ) -> Result<()> {
         let name = world_name(resolve, world);
-        let mut r#gen = self.interface(resolve, &name);
+        let mut r#gen = self.interface(resolve, world, &name);
 
         for (_, func) in funcs {
             r#gen.import("$root", func);
@@ -139,7 +148,8 @@ impl WorldGenerator for TeaVmJava {
     ) -> Result<()> {
         let name = interface_name(resolve, key, Direction::Export);
         self.interface_names.insert(id, name.clone());
-        let mut r#gen = self.interface(resolve, &name);
+        let world = self.world.unwrap();
+        let mut r#gen = self.interface(resolve, world, &name);
         r#gen.types(id);
 
         for (_, func) in resolve.interfaces[id].functions.iter() {
@@ -158,7 +168,7 @@ impl WorldGenerator for TeaVmJava {
         _files: &mut Files,
     ) -> Result<()> {
         let name = world_name(resolve, world);
-        let mut r#gen = self.interface(resolve, &name);
+        let mut r#gen = self.interface(resolve, world, &name);
 
         for (_, func) in funcs {
             r#gen.export(None, func);
@@ -176,7 +186,7 @@ impl WorldGenerator for TeaVmJava {
         _files: &mut Files,
     ) -> Result<()> {
         let name = world_name(resolve, world);
-        let mut r#gen = self.interface(resolve, &name);
+        let mut r#gen = self.interface(resolve, world, &name);
 
         for (ty_name, ty) in types {
             r#gen.define_type(ty_name, *ty);
@@ -524,6 +534,7 @@ struct InterfaceGenerator<'a> {
     stub: String,
     r#gen: &'a mut TeaVmJava,
     resolve: &'a Resolve,
+    world: WorldId,
     name: &'a str,
 }
 
@@ -578,6 +589,7 @@ impl InterfaceGenerator<'_> {
 
         abi::call(
             bindgen.r#gen.resolve,
+            bindgen.r#gen.world,
             AbiVariant::GuestImport,
             LiftLower::LowerArgsLiftResults,
             func,
@@ -600,7 +612,7 @@ impl InterfaceGenerator<'_> {
 
         let name = &func.name;
 
-        let sig = self.resolve.wasm_signature(AbiVariant::GuestImport, func);
+        let sig = self.resolve.wasm_signature(self.world, AbiVariant::GuestImport, func);
 
         let result_type = match &sig.results[..] {
             [] => "void",
@@ -636,7 +648,7 @@ impl InterfaceGenerator<'_> {
     }
 
     fn export(&mut self, interface_name: Option<&str>, func: &Function) {
-        let sig = self.resolve.wasm_signature(AbiVariant::GuestExport, func);
+        let sig = self.resolve.wasm_signature(self.world, AbiVariant::GuestExport, func);
 
         let export_name = func.legacy_core_export_name(interface_name);
 
@@ -648,6 +660,7 @@ impl InterfaceGenerator<'_> {
 
         abi::call(
             bindgen.r#gen.resolve,
+            bindgen.r#gen.world,
             AbiVariant::GuestExport,
             LiftLower::LiftArgsLowerResults,
             func,
@@ -706,7 +719,7 @@ impl InterfaceGenerator<'_> {
                 (0..sig.results.len()).map(|i| format!("p{i}")).collect(),
             );
 
-            abi::post_return(bindgen.r#gen.resolve, func, &mut bindgen);
+            abi::post_return(bindgen.r#gen.resolve, bindgen.r#gen.world, func, &mut bindgen);
 
             let src = bindgen.src;
 
