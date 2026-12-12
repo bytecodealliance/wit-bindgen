@@ -41,5 +41,12 @@ public class RunnerImpl {
         var write3 = third.writer().startWrite(unit);
         call3.await();
         check(write3.await());
+
+        // Cancelling a call that is still waiting stops it without a result.
+        var fifth = Runner.FutureOfTuple0.INSTANCE.create();
+        var call5 = I.pendingImportAsync(fifth.reader());
+        check(!call5.isDone());
+        check(call5.cancel().isEmpty());
+        check(!fifth.writer().write(unit));
     }
 }

@@ -509,6 +509,9 @@ impl WorldGenerator for TeaVmJava {
                     @Import(name = "[subtask-drop]", module = "$root")
                     private static native void subtaskDrop(int subtask);
 
+                    @Import(name = "[subtask-cancel]", module = "$root")
+                    private static native int subtaskCancel(int subtask);
+
                     @Import(name = "[thread-yield]", module = "$root")
                     private static native int threadYield();
 
@@ -654,6 +657,26 @@ impl WorldGenerator for TeaVmJava {
                         }
 
                         // Blocks until the call returns and yields its result.
+                        // Requests cancellation and blocks until the call stops. Returns its result if
+                        // it had already returned, or empty if it was cancelled first. Memory lent to a
+                        // cancelled call is not reclaimed.
+                        public java.util.Optional<T> cancel() {
+                            if (finished) {
+                                throw new IllegalStateException("subtask already awaited");
+                            }
+                            finished = true;
+                            if (handle != 0 && state < SUBTASK_RETURNED) {
+                                state = subtaskCancel(handle) & 0xf;
+                            }
+                            if (handle != 0) {
+                                subtaskDrop(handle);
+                            }
+                            if (state == SUBTASK_RETURNED) {
+                                return java.util.Optional.ofNullable(finisher.finish());
+                            }
+                            return java.util.Optional.empty();
+                        }
+
                         public T await() {
                             if (finished) {
                                 throw new IllegalStateException("subtask already awaited");
