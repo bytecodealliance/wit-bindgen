@@ -22,6 +22,7 @@ mod go;
 mod moonbit;
 mod runner;
 mod rust;
+mod teavm_java;
 mod wat;
 mod zig;
 
@@ -140,6 +141,7 @@ impl Opts {
             opts: self.clone(),
             rust_state: None,
             go_state: None,
+            teavm_java_state: None,
             wit_bindgen: wit_bindgen.to_path_buf(),
             test_runner: runner::TestRunner::new(&self.runner)?,
         }
@@ -233,6 +235,7 @@ enum Language {
     Go,
     D,
     Zig,
+    TeavmJava,
     Custom(custom::Language),
 }
 
@@ -260,6 +263,7 @@ struct Runner {
     opts: Opts,
     rust_state: Option<rust::State>,
     go_state: Option<go::State>,
+    teavm_java_state: Option<teavm_java::State>,
     wit_bindgen: PathBuf,
     test_runner: runner::TestRunner,
 }
@@ -457,6 +461,7 @@ impl Runner {
             "go" => Language::Go,
             "d" => Language::D,
             "zig" => Language::Zig,
+            "java" => Language::TeavmJava,
             other => Language::Custom(custom::Language::lookup(self, other)?),
         };
 
@@ -1373,6 +1378,7 @@ impl Language {
         Language::Go,
         Language::D,
         Language::Zig,
+        Language::TeavmJava,
     ];
 
     fn obj(&self) -> &dyn LanguageMethods {
@@ -1386,6 +1392,7 @@ impl Language {
             Language::Go => &go::Go,
             Language::D => &d::D,
             Language::Zig => &zig::Zig,
+            Language::TeavmJava => &teavm_java::TeavmJava,
             Language::Custom(custom) => custom,
         }
     }
