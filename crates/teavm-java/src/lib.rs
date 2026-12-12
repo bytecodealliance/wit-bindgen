@@ -2101,6 +2101,7 @@ struct FunctionBindgen<'a, 'b> {
     cleanup: Vec<Cleanup>,
     needs_cleanup_list: bool,
     async_import: bool,
+    async_ret_areas: Vec<(String, usize, usize)>,
     async_has_result: bool,
     task_return: Option<Vec<WasmType>>,
 }
@@ -2124,6 +2125,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             needs_cleanup_list: false,
             keep_memory: false,
             async_import: false,
+            async_ret_areas: Vec::new(),
             async_has_result: false,
             task_return: None,
         }
@@ -3094,6 +3096,17 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     );
                 }
 
+                if !self.async_ret_areas.is_empty() {
+                    if *amt == 1 {
+                        uwriteln!(self.src, "var returnValue = {};", operands[0]);
+                    }
+                    for (area, size, align) in mem::take(&mut self.async_ret_areas) {
+                        uwriteln!(self.src, "{qualifier}Memory.free({area}, {size}, {align});");
+                    }
+                    if *amt == 1 {
+                        uwriteln!(self.src, "return returnValue;");
+                    }
+                } else {
                 match *amt {
                     0 => (),
                     1 => uwriteln!(self.src, "return {};", operands[0]),
@@ -3101,6 +3114,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                         let results = operands.join(", ");
                         uwriteln!(self.src, "return new {qualifier}Tuple{count}<>({results});",)
                     }
+                }
                 }
             }
 
@@ -3442,6 +3456,18 @@ impl Bindgen for FunctionBindgen<'_, '_> {
     }
 
     fn return_pointer(&mut self, size: ArchitectureSize, align: Alignment) -> String {
+        // Concurrent async calls can't share the static return area.
+        if self.async_import {
+            let area = self.locals.tmp("retArea");
+            let (size, align) = (size.size_wasm32(), align.align_wasm32());
+            uwriteln!(
+                self.src,
+                "Address {area} = {}Memory.malloc({size}, {align});",
+                self.r#gen.r#gen.qualifier()
+            );
+            self.async_ret_areas.push((area.clone(), size, align));
+            return format!("{area}.toInt()");
+        }
         self.r#gen.r#gen.return_area_size = self.r#gen.r#gen.return_area_size.max(size);
         self.r#gen.r#gen.return_area_align = self.r#gen.r#gen.return_area_align.max(align);
         format!("{}RETURN_AREA", self.r#gen.r#gen.qualifier())
