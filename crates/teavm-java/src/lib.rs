@@ -64,6 +64,9 @@ pub struct TeaVmJava {
     needs_cleanup: bool,
     needs_async: bool,
     needs_resources: bool,
+    needs_transfers: bool,
+    payload_vtables: HashMap<String, String>,
+    payload_vtable_src: String,
     resources: HashMap<TypeId, Direction>,
     needs_result: bool,
     interface_fragments: HashMap<String, Vec<InterfaceFragment>>,
@@ -95,6 +98,7 @@ impl TeaVmJava {
             direction,
             wit_module: wit_module.to_owned(),
             resource_defs: Vec::new(),
+            qualify_all: false,
         }
     }
 }
@@ -540,9 +544,45 @@ impl WorldGenerator for TeaVmJava {
                             waitableSetDrop(set);
                         }
                     }
+
+                    public static final int EVENT_STREAM_READ = 2;
+                    public static final int EVENT_STREAM_WRITE = 3;
+                    public static final int EVENT_FUTURE_READ = 4;
+                    public static final int EVENT_FUTURE_WRITE = 5;
+
+                    // Blocks until a future/stream read or write started with a packed status completes
+                    // and returns the final packed status.
+                    public static int awaitTransfer(int handle, int packed, int eventCode) {
+                        if (packed != -1) {
+                            return packed;
+                        }
+
+                        int set = waitableSetNew();
+                        Address event = Memory.malloc(8, 4);
+                        try {
+                            waitableJoin(handle, set);
+                            while (true) {
+                                int code = waitableSetWait(set, event.toInt());
+                                if (code == eventCode && event.getInt() == handle) {
+                                    int result = event.add(4).getInt();
+                                    waitableJoin(handle, 0);
+                                    return result;
+                                }
+                            }
+                        } finally {
+                            Memory.free(event, 8, 4);
+                            waitableSetDrop(set);
+                        }
+                    }
                 }
                 "#,
             );
+        }
+
+
+        if self.needs_transfers {
+            src.push_str(include_str!("transfers.java"));
+            src.push_str(&self.payload_vtable_src);
         }
 
         if !self.return_area_size.is_empty() {
@@ -648,6 +688,8 @@ struct InterfaceGenerator<'a> {
     direction: Direction,
     wit_module: String,
     resource_defs: Vec<ResourceDef>,
+    // Generate fully qualified type names, for code emitted outside the interface class.
+    qualify_all: bool,
 }
 
 struct ResourceDef {
@@ -666,7 +708,7 @@ impl InterfaceGenerator<'_> {
             }
         }
 
-        if when {
+        if when || self.qualify_all {
             format!("{}.", self.name)
         } else {
             String::new()
@@ -700,6 +742,195 @@ impl InterfaceGenerator<'_> {
         } else {
             ident
         }
+    }
+
+
+    // Futures and streams are used through a per-payload vtable, generated
+    // once per distinct payload type from the first function mentioning it.
+    fn generate_payloads(&mut self, func: &Function) {
+        let module = match self.direction {
+            Direction::Import => self.wit_module.clone(),
+            Direction::Export => format!("[export]{}", self.wit_module),
+        };
+
+        for (index, ty) in func
+            .find_futures_and_streams(self.resolve)
+            .into_iter()
+            .enumerate()
+        {
+            let (is_future, payload) = match &self.resolve.types[ty].kind {
+                TypeDefKind::Future(payload) => (true, *payload),
+                TypeDefKind::Stream(payload) => (false, *payload),
+                _ => unreachable!(),
+            };
+            let key = self.payload_key(is_future, payload.as_ref());
+            if self.r#gen.payload_vtables.contains_key(&key) {
+                continue;
+            }
+
+            self.r#gen.needs_transfers = true;
+            self.r#gen.needs_async = true;
+            self.r#gen.needs_cleanup = true;
+
+            let kind = if is_future { "future" } else { "stream" };
+            let camel = if is_future { "Future" } else { "Stream" };
+            let element = match payload.as_ref() {
+                Some(ty) => self.type_name_boxed(ty, true),
+                None => {
+                    self.r#gen.tuple_counts.insert(0);
+                    format!("{}Tuple0", self.r#gen.qualifier())
+                }
+            };
+
+            let mut class = format!("{camel}Of{}", sanitize_type(&element));
+            while self.r#gen.payload_vtables.values().any(|v| *v == class) {
+                class.push('_');
+            }
+
+            self.qualify_all = true;
+            let (size, align, lower, lift) = if let Some(ty) = payload {
+                let ty = &ty;
+                let size = self.r#gen.sizes.size(ty).size_wasm32();
+                let align = self.r#gen.sizes.align(ty).align_wasm32();
+
+                let mut lower = FunctionBindgen::new(self, "", Box::new([]));
+                abi::lower_to_memory(
+                    lower.r#gen.resolve,
+                    lower.r#gen.world,
+                    &mut lower,
+                    "ptr".to_string(),
+                    "value".to_string(),
+                    ty,
+                );
+                let mut registered = String::new();
+                for Cleanup {
+                    address,
+                    size,
+                    align,
+                } in &lower.cleanup
+                {
+                    uwriteln!(
+                        registered,
+                        "cleanupList.add(new {}Cleanup({address}, {size}, {align}));",
+                        lower.r#gen.r#gen.qualifier()
+                    );
+                }
+                let lower = format!("{}{registered}", lower.src);
+
+                let mut lift = FunctionBindgen::new(self, "", Box::new([]));
+                let result = abi::lift_from_memory(
+                    lift.r#gen.resolve,
+                    lift.r#gen.world,
+                    &mut lift,
+                    "ptr".to_string(),
+                    ty,
+                );
+                let lift_src = lift.src;
+                let mut dealloc = FunctionBindgen::new(self, "", Box::new([]));
+                abi::deallocate_lists_in_types(
+                    dealloc.r#gen.resolve,
+                    dealloc.r#gen.world,
+                    std::slice::from_ref(ty),
+                    &["ptr".to_string()],
+                    true,
+                    &mut dealloc,
+                );
+                let lift = format!(
+                    "{lift_src}
+                     {element} payloadValue = {result};
+                     {}
+                     return payloadValue;",
+                    dealloc.src
+                );
+                (size, align, lower, lift)
+            } else {
+                (
+                    0,
+                    1,
+                    String::new(),
+                    format!("return {}Tuple0.INSTANCE;", self.r#gen.qualifier()),
+                )
+            };
+
+            self.qualify_all = false;
+            let q = self.r#gen.qualifier();
+            let count_param = if is_future { "" } else { ", int count" };
+            let count_arg = if is_future { "" } else { ", count" };
+            let native = |name: &str, params: &str, ret: &str, prefix: &str| {
+                format!(
+                    "@Import(name = \"{prefix}[{kind}-{name}-{index}]{func}\", module = \"{module}\")
+                     private static native {ret} wasm{}({params});",
+                    name.to_upper_camel_case(),
+                    func = func.name,
+                )
+            };
+            let new = native("new", "", "long", "");
+            let read = native("read", &format!("int handle, int ptr{count_param}"), "int", "[async-lower]");
+            let write = native("write", &format!("int handle, int ptr{count_param}"), "int", "[async-lower]");
+            let cancel_read = native("cancel-read", "int handle", "int", "");
+            let cancel_write = native("cancel-write", "int handle", "int", "");
+            let drop_readable = native("drop-readable", "int handle", "void", "");
+            let drop_writable = native("drop-writable", "int handle", "void", "");
+
+            uwrite!(
+                self.r#gen.payload_vtable_src,
+                "
+                public static final class {class} extends {q}{camel}Vtable<{element}> {{
+                    public static final {class} INSTANCE = new {class}();
+
+                    private {class}() {{}}
+
+                    {new}
+                    {read}
+                    {write}
+                    {cancel_read}
+                    {cancel_write}
+                    {drop_readable}
+                    {drop_writable}
+
+                    @Override protected long newHandles() {{ return wasmNew(); }}
+                    @Override protected int startRead(int handle, int ptr{count_param}) {{ return wasmRead(handle, ptr{count_arg}); }}
+                    @Override protected int startWrite(int handle, int ptr{count_param}) {{ return wasmWrite(handle, ptr{count_arg}); }}
+                    @Override protected int cancelRead(int handle) {{ return wasmCancelRead(handle); }}
+                    @Override protected int cancelWrite(int handle) {{ return wasmCancelWrite(handle); }}
+                    @Override protected void dropReadable(int handle) {{ wasmDropReadable(handle); }}
+                    @Override protected void dropWritable(int handle) {{ wasmDropWritable(handle); }}
+                    @Override protected int size() {{ return {size}; }}
+                    @Override protected int align() {{ return {align}; }}
+
+                    @Override protected ArrayList<{q}Cleanup> lower({element} value, int ptr) {{
+                        ArrayList<{q}Cleanup> cleanupList = new ArrayList<>();
+                        {lower}
+                        return cleanupList;
+                    }}
+
+                    @Override protected {element} lift(int ptr) {{
+                        {lift}
+                    }}
+                }}
+                "
+            );
+
+            self.r#gen.payload_vtables.insert(key, class);
+        }
+    }
+
+    fn payload_key(&mut self, is_future: bool, payload: Option<&Type>) -> String {
+        let element = match payload {
+            Some(ty) => self.type_name_boxed(ty, true),
+            None => "unit".to_string(),
+        };
+        format!("{}:{element}", if is_future { "future" } else { "stream" })
+    }
+
+    // Name of the generated vtable class for a future/stream payload.
+    fn payload_vtable(&mut self, is_future: bool, payload: Option<&Type>) -> String {
+        let key = self.payload_key(is_future, payload);
+        format!(
+            "{}{}",
+            self.r#gen.qualifier(),
+            self.r#gen.payload_vtables[&key]
+        )
     }
 
     fn resource_of(func: &Function) -> Option<TypeId> {
@@ -897,6 +1128,8 @@ impl InterfaceGenerator<'_> {
             todo!("property accessors");
         }
 
+        self.generate_payloads(func);
+
         let is_method = Self::is_method(func);
         let mut bindgen = FunctionBindgen::new(
             self,
@@ -986,6 +1219,8 @@ impl InterfaceGenerator<'_> {
     }
 
     fn export(&mut self, interface_name: Option<&str>, func: &Function) {
+        self.generate_payloads(func);
+
         let async_ = func.kind.is_async();
         let variant = if async_ {
             AbiVariant::GuestExportAsyncStackful
@@ -1187,6 +1422,21 @@ impl InterfaceGenerator<'_> {
                         };
 
                         format!("{}Tuple{count}{params}", self.r#gen.qualifier())
+                    }
+                    TypeDefKind::Future(payload) | TypeDefKind::Stream(payload) => {
+                        let kind = if matches!(ty.kind, TypeDefKind::Future(_)) {
+                            "Future"
+                        } else {
+                            "Stream"
+                        };
+                        let element = match payload {
+                            Some(payload) => self.type_name_boxed(payload, qualifier),
+                            None => {
+                                self.r#gen.tuple_counts.insert(0);
+                                format!("{}Tuple0", self.r#gen.qualifier())
+                            }
+                        };
+                        format!("{}{kind}Reader<{element}>", self.r#gen.qualifier())
                     }
                     TypeDefKind::Option(ty) => format!(
                         "java.util.Optional<{}>",
@@ -1565,14 +1815,12 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
         self.type_name(&Type::Id(id));
     }
 
-    fn type_future(&mut self, id: TypeId, name: &str, ty: &Option<Type>, docs: &Docs) {
-        _ = (id, name, ty, docs);
-        todo!()
+    fn type_future(&mut self, id: TypeId, _name: &str, _ty: &Option<Type>, _docs: &Docs) {
+        self.type_name(&Type::Id(id));
     }
 
-    fn type_stream(&mut self, id: TypeId, name: &str, ty: &Option<Type>, docs: &Docs) {
-        _ = (id, name, ty, docs);
-        todo!()
+    fn type_stream(&mut self, id: TypeId, _name: &str, _ty: &Option<Type>, _docs: &Docs) {
+        self.type_name(&Type::Id(id));
     }
 
     fn type_builtin(&mut self, _id: TypeId, _name: &str, _ty: &Type, _docs: &Docs) {
@@ -2841,11 +3089,29 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 results.extend(operands.iter().take(*amt).cloned());
             }
 
-            Instruction::FutureLower { .. }
-            | Instruction::FutureLift { .. }
-            | Instruction::StreamLower { .. }
-            | Instruction::StreamLift { .. }
-            | Instruction::ErrorContextLower
+            Instruction::FutureLower { .. } | Instruction::StreamLower { .. } => {
+                results.push(format!("({}).takeHandle()", operands[0]))
+            }
+
+            Instruction::FutureLift { payload, .. } => {
+                let vtable = self.r#gen.payload_vtable(true, payload.as_ref());
+                let reader = format!("{}FutureReader", self.r#gen.r#gen.qualifier());
+                results.push(format!(
+                    "{reader}.fromHandle({vtable}.INSTANCE, {})",
+                    operands[0]
+                ))
+            }
+
+            Instruction::StreamLift { payload, .. } => {
+                let vtable = self.r#gen.payload_vtable(false, payload.as_ref());
+                let reader = format!("{}StreamReader", self.r#gen.r#gen.qualifier());
+                results.push(format!(
+                    "{reader}.fromHandle({vtable}.INSTANCE, {})",
+                    operands[0]
+                ))
+            }
+
+            Instruction::ErrorContextLower
             | Instruction::ErrorContextLift
             | Instruction::DropHandle { .. } => todo!(),
 
@@ -3102,6 +3368,25 @@ fn is_primitive(ty: &Type) -> bool {
             | Type::F32
             | Type::F64
     )
+}
+
+fn sanitize_type(name: &str) -> String {
+    let mut out = String::new();
+    let mut token = String::new();
+    for c in name.chars().chain(std::iter::once(' ')) {
+        if c.is_alphanumeric() {
+            token.push(c);
+        } else {
+            // Drop package qualifiers such as `java.util.`.
+            if c != '.' && !token.is_empty() {
+                let mut chars = token.chars();
+                out.extend(chars.next().unwrap().to_uppercase());
+                out.push_str(chars.as_str());
+            }
+            token.clear();
+        }
+    }
+    out
 }
 
 fn world_name(resolve: &Resolve, world: WorldId) -> String {

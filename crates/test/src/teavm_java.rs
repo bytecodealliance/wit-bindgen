@@ -122,17 +122,8 @@ impl LanguageMethods for TeavmJava {
         config: &crate::config::WitConfig,
         _args: &[String],
     ) -> bool {
-        (config.async_
-            && !matches!(
-                name,
-                "simple-call-import.wit"
-                    | "simple-pending-import.wit"
-                    | "simple-yield.wit"
-                    | "async-export-result.wit"
-                    | "async-trait-function.wit"
-                    | "async-resource-func.wit"
-            ))
-            || config.error_context
+        config.error_context
+            
             // TODO: implement multiversion packages, and
             // world/type name disambiguation, then remove these exclusions:
             || matches!(
