@@ -13,8 +13,8 @@ use wit_bindgen_core::{
     abi::{self, AbiVariant, Bindgen, Bitcast, Instruction, LiftLower, WasmType},
     uwrite, uwriteln,
     wit_parser::{
-        Alignment, ArchitectureSize, Docs, Enum, Flags, FlagsRepr, Function, FunctionKind, Handle, Int,
-        InterfaceId, Record, Resolve, Result_, SizeAlign, Tuple, Type, TypeDef, TypeDefKind,
+        Alignment, ArchitectureSize, Docs, Enum, Flags, FlagsRepr, Function, FunctionKind, Handle,
+        Int, InterfaceId, Record, Resolve, Result_, SizeAlign, Tuple, Type, TypeDef, TypeDefKind,
         TypeId, TypeOwner, Variant, WorldId, WorldKey,
     },
 };
@@ -705,7 +705,6 @@ impl WorldGenerator for TeaVmJava {
             );
         }
 
-
         if self.needs_error_context {
             src.push_str(
                 r#"
@@ -932,7 +931,6 @@ impl InterfaceGenerator<'_> {
         }
     }
 
-
     // Futures and streams are used through a per-payload vtable, generated
     // once per distinct payload type from the first function mentioning it.
     fn generate_payloads(&mut self, func: &Function) {
@@ -1064,8 +1062,18 @@ impl InterfaceGenerator<'_> {
                 )
             };
             let new = native("new", "", "long", "");
-            let read = native("read", &format!("int handle, int ptr{count_param}"), "int", "[async-lower]");
-            let write = native("write", &format!("int handle, int ptr{count_param}"), "int", "[async-lower]");
+            let read = native(
+                "read",
+                &format!("int handle, int ptr{count_param}"),
+                "int",
+                "[async-lower]",
+            );
+            let write = native(
+                "write",
+                &format!("int handle, int ptr{count_param}"),
+                "int",
+                "[async-lower]",
+            );
             let cancel_read = native("cancel-read", "int handle", "int", "");
             let cancel_write = native("cancel-write", "int handle", "int", "");
             let drop_readable = native("drop-readable", "int handle", "void", "");
@@ -1404,7 +1412,11 @@ impl InterfaceGenerator<'_> {
         let qualifier = self.r#gen.qualifier();
         let (blocking_src, subtask_src) = match src.split(SPLIT).collect::<Vec<_>>()[..] {
             [before, status, after] => {
-                let tail = if func.result.is_none() { "return null;" } else { "" };
+                let tail = if func.result.is_none() {
+                    "return null;"
+                } else {
+                    ""
+                };
                 (
                     format!("{before}{qualifier}Async.awaitSubtask({status});{after}"),
                     Some(format!(
@@ -1558,7 +1570,12 @@ impl InterfaceGenerator<'_> {
                 (0..sig.results.len()).map(|i| format!("p{i}")).collect(),
             );
 
-            abi::post_return(bindgen.r#gen.resolve, bindgen.r#gen.world, func, &mut bindgen);
+            abi::post_return(
+                bindgen.r#gen.resolve,
+                bindgen.r#gen.world,
+                func,
+                &mut bindgen,
+            );
 
             let src = bindgen.src;
 
@@ -1789,7 +1806,11 @@ impl InterfaceGenerator<'_> {
             _ => member_name(func).to_java_ident(),
         };
 
-        let name = if subtask { format!("{name}Async") } else { name };
+        let name = if subtask {
+            format!("{name}Async")
+        } else {
+            name
+        };
 
         let result_type = match (&func.result, subtask) {
             (None, false) => "void".into(),
@@ -1963,7 +1984,10 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 let class = &case_classes[i];
                 let (parameter, argument) = if let Some(ty) = self.non_empty_type(case.ty.as_ref())
                 {
-                    (format!("{} {case_name}", self.type_name_with_qualifier(ty, true)), case_name.deref())
+                    (
+                        format!("{} {case_name}", self.type_name_with_qualifier(ty, true)),
+                        case_name.deref(),
+                    )
                 } else {
                     (String::new(), "")
                 };
@@ -3107,14 +3131,14 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                         uwriteln!(self.src, "return returnValue;");
                     }
                 } else {
-                match *amt {
-                    0 => (),
-                    1 => uwriteln!(self.src, "return {};", operands[0]),
-                    count => {
-                        let results = operands.join(", ");
-                        uwriteln!(self.src, "return new {qualifier}Tuple{count}<>({results});",)
+                    match *amt {
+                        0 => (),
+                        1 => uwriteln!(self.src, "return {};", operands[0]),
+                        count => {
+                            let results = operands.join(", ");
+                            uwriteln!(self.src, "return new {qualifier}Tuple{count}<>({results});",)
+                        }
                     }
-                }
                 }
             }
 
@@ -3643,8 +3667,12 @@ fn indent(code: &str) -> String {
 // Accessors become `get-<prop>` / `set-<prop>` members.
 fn member_name(func: &Function) -> String {
     match func.kind.accessor() {
-        Some(wit_bindgen_core::wit_parser::AccessorKind::Getter) => format!("get-{}", func.item_name()),
-        Some(wit_bindgen_core::wit_parser::AccessorKind::Setter) => format!("set-{}", func.item_name()),
+        Some(wit_bindgen_core::wit_parser::AccessorKind::Getter) => {
+            format!("get-{}", func.item_name())
+        }
+        Some(wit_bindgen_core::wit_parser::AccessorKind::Setter) => {
+            format!("set-{}", func.item_name())
+        }
         None => func.item_name().to_string(),
     }
 }

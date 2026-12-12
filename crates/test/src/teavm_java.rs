@@ -125,12 +125,9 @@ impl LanguageMethods for TeavmJava {
         // TODO: implement multiversion packages, and
         // world/type name disambiguation, then remove these exclusions:
         matches!(
-                name,
-                "issue1615-declaration-order.wit"
-                    | "issue1703.wit"
-                    | "issue1731.wit"
-                    | "multiversion"
-            )
+            name,
+            "issue1615-declaration-order.wit" | "issue1703.wit" | "issue1731.wit" | "multiversion"
+        )
     }
 
     fn prepare(&self, runner: &mut Runner) -> Result<()> {
