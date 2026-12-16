@@ -23,34 +23,34 @@ priv struct ResponseState {
 }
 
 ///|
-let leaf_values : Map[Int, String] = Map([])
+let leaf_values : Map[Int32, String] = Map([])
 
 ///|
-let fields_values : Map[Int, String] = Map([])
+let fields_values : Map[Int32, String] = Map([])
 
 ///|
-let body_values : Map[Int, BodyState] = Map([])
+let body_values : Map[Int32, BodyState] = Map([])
 
 ///|
-let response_values : Map[Int, ResponseState] = Map([])
+let response_values : Map[Int32, ResponseState] = Map([])
 
 ///|
-let next_resource_rep : Ref[Int] = Ref(1)
+let next_resource_rep : Ref[Int32] = Ref(1)
 
 ///|
-let leaf_drops : Ref[UInt] = { val: 0 }
+let leaf_drops : Ref[UInt32] = { val: 0 }
 
 ///|
-let leaf_live : Ref[UInt] = { val: 0 }
+let leaf_live : Ref[UInt32] = { val: 0 }
 
 ///|
-let fields_live : Ref[UInt] = { val: 0 }
+let fields_live : Ref[UInt32] = { val: 0 }
 
 ///|
-let body_live : Ref[UInt] = { val: 0 }
+let body_live : Ref[UInt32] = { val: 0 }
 
 ///|
-let response_live : Ref[UInt] = { val: 0 }
+let response_live : Ref[UInt32] = { val: 0 }
 
 ///|
 pub fn LeafThing::leaf_thing(value : String) -> LeafThing {
@@ -74,12 +74,12 @@ pub fn LeafThing::dtor(self : LeafThing) -> Unit {
 }
 
 ///|
-pub fn leaf_drop_count() -> UInt {
+pub fn leaf_drop_count() -> UInt32 {
   leaf_drops.val
 }
 
 ///|
-pub fn leaf_live_count() -> UInt {
+pub fn leaf_live_count() -> UInt32 {
   leaf_live.val
 }
 
@@ -207,16 +207,16 @@ pub fn Response::dtor(self : Response) -> Unit {
 }
 
 ///|
-pub fn fields_live_count() -> UInt {
+pub fn fields_live_count() -> UInt32 {
   fields_live.val
 }
 
 ///|
-pub fn body_live_count() -> UInt {
+pub fn body_live_count() -> UInt32 {
   body_live.val
 }
 
 ///|
-pub fn response_live_count() -> UInt {
+pub fn response_live_count() -> UInt32 {
   response_live.val
 }

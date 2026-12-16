@@ -3,7 +3,7 @@
 
 ///|
 pub async fn cancel_before_read(
-  x : @async-core.Future[UInt],
+  x : @async-core.Future[UInt32],
   _background_group : @async-core.TaskGroup[Unit],
 ) -> Unit {
   x.drop()
@@ -11,7 +11,7 @@ pub async fn cancel_before_read(
 
 ///|
 pub async fn cancel_after_read(
-  x : @async-core.Future[UInt],
+  x : @async-core.Future[UInt32],
   background_group : @async-core.TaskGroup[Unit],
 ) -> Unit {
   let started = @async-core.Semaphore(1, initial_value=0)
@@ -31,7 +31,7 @@ pub async fn cancel_after_read(
 
 ///|
 pub async fn start_read_then_cancel(
-  data : @async-core.Future[UInt],
+  data : @async-core.Future[UInt32],
   signal : @async-core.Future[Unit],
   background_group : @async-core.TaskGroup[Unit],
 ) -> Unit {
