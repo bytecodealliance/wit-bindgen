@@ -1,69 +1,69 @@
 ///|
-pub extern "wasm" fn extend16(value : Int) -> Int =
+pub extern "wasm" fn extend16(value : Int32) -> Int32 =
   #|(func (param i32) (result i32) local.get 0 i32.extend16_s)
 
 ///|
-pub extern "wasm" fn extend8(value : Int) -> Int =
+pub extern "wasm" fn extend8(value : Int32) -> Int32 =
   #|(func (param i32) (result i32) local.get 0 i32.extend8_s)
 
 ///|
-pub extern "wasm" fn store8(offset : Int, value : Int) =
+pub extern "wasm" fn store8(offset : Int32, value : Int32) =
   #|(func (param i32) (param i32) local.get 0 local.get 1 i32.store8)
 
 ///|
-pub extern "wasm" fn load8_u(offset : Int) -> Int =
+pub extern "wasm" fn load8_u(offset : Int32) -> Int32 =
   #|(func (param i32) (result i32) local.get 0 i32.load8_u)
 
 ///|
-pub extern "wasm" fn load8(offset : Int) -> Int =
+pub extern "wasm" fn load8(offset : Int32) -> Int32 =
   #|(func (param i32) (result i32) local.get 0 i32.load8_s)
 
 ///|
-pub extern "wasm" fn store16(offset : Int, value : Int) =
+pub extern "wasm" fn store16(offset : Int32, value : Int32) =
   #|(func (param i32) (param i32) local.get 0 local.get 1 i32.store16)
 
 ///|
-pub extern "wasm" fn load16(offset : Int) -> Int =
+pub extern "wasm" fn load16(offset : Int32) -> Int32 =
   #|(func (param i32) (result i32) local.get 0 i32.load16_s)
 
 ///|
-pub extern "wasm" fn load16_u(offset : Int) -> Int =
+pub extern "wasm" fn load16_u(offset : Int32) -> Int32 =
   #|(func (param i32) (result i32) local.get 0 i32.load16_u)
 
 ///|
-pub extern "wasm" fn store32(offset : Int, value : Int) =
+pub extern "wasm" fn store32(offset : Int32, value : Int32) =
   #|(func (param i32) (param i32) local.get 0 local.get 1 i32.store)
 
 ///|
-pub extern "wasm" fn load32(offset : Int) -> Int =
+pub extern "wasm" fn load32(offset : Int32) -> Int32 =
   #|(func (param i32) (result i32) local.get 0 i32.load)
 
 ///|
-pub extern "wasm" fn store64(offset : Int, value : Int64) =
+pub extern "wasm" fn store64(offset : Int32, value : Int64) =
   #|(func (param i32) (param i64) local.get 0 local.get 1 i64.store)
 
 ///|
-pub extern "wasm" fn load64(offset : Int) -> Int64 =
+pub extern "wasm" fn load64(offset : Int32) -> Int64 =
   #|(func (param i32) (result i64) local.get 0 i64.load)
 
 ///|
-pub extern "wasm" fn storef32(offset : Int, value : Float) =
+pub extern "wasm" fn storef32(offset : Int32, value : Float) =
   #|(func (param i32) (param f32) local.get 0 local.get 1 f32.store)
 
 ///|
-pub extern "wasm" fn loadf32(offset : Int) -> Float =
+pub extern "wasm" fn loadf32(offset : Int32) -> Float =
   #|(func (param i32) (result f32) local.get 0 f32.load)
 
 ///|
-pub extern "wasm" fn storef64(offset : Int, value : Double) =
+pub extern "wasm" fn storef64(offset : Int32, value : Double) =
   #|(func (param i32) (param f64) local.get 0 local.get 1 f64.store)
 
 ///|
-pub extern "wasm" fn loadf64(offset : Int) -> Double =
+pub extern "wasm" fn loadf64(offset : Int32) -> Double =
   #|(func (param i32) (result f64) local.get 0 f64.load)
 
 ///|
-pub extern "wasm" fn f32_to_i32(value : Float) -> Int =
+pub extern "wasm" fn f32_to_i32(value : Float) -> Int32 =
   #|(func (param f32) (result i32) local.get 0 f32.convert_i32_s)
 
 ///|
@@ -73,27 +73,27 @@ pub extern "wasm" fn f32_to_i64(value : Float) -> Int64 =
 // set pseudo header; allocate extra bytes for string
 
 ///|
-pub extern "wasm" fn malloc(size : Int) -> Int =
+pub extern "wasm" fn malloc(size : Int32) -> Int32 =
   #|(func (param i32) (result i32) (local i32)
   #| local.get 0 i32.const 4 i32.add call $moonbit.gc.malloc
   #| local.tee 1 i32.const 0 call $moonbit.init_array8
   #| local.get 1)
 
 ///|
-pub extern "wasm" fn free(position : Int) =
+pub extern "wasm" fn free(position : Int32) =
   #|(func (param i32) local.get 0 call $moonbit.decref)
 
 ///|
-extern "wasm" fn copy(dest : Int, src : Int, len : Int) =
+extern "wasm" fn copy(dest : Int32, src : Int32, len : Int32) =
   #|(func (param i32) (param i32) (param i32) local.get 0 local.get 1 local.get 2 memory.copy)
 
 ///|
 #owned(str)
-pub extern "wasm" fn str2ptr(str : String) -> Int =
+pub extern "wasm" fn str2ptr(str : String) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
-pub extern "wasm" fn ptr2str(ptr : Int, len : Int) -> String =
+pub extern "wasm" fn ptr2str(ptr : Int32, len : Int32) -> String =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
   #| local.get 1 call $moonbit.init_array16
@@ -101,11 +101,11 @@ pub extern "wasm" fn ptr2str(ptr : Int, len : Int) -> String =
 
 ///|
 #owned(bytes)
-pub extern "wasm" fn bytes2ptr(bytes : FixedArray[Byte]) -> Int =
+pub extern "wasm" fn bytes2ptr(bytes : FixedArray[Byte]) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
-pub extern "wasm" fn ptr2bytes(ptr : Int, len : Int) -> FixedArray[Byte] =
+pub extern "wasm" fn ptr2bytes(ptr : Int32, len : Int32) -> FixedArray[Byte] =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
   #| local.get 1 call $moonbit.init_array8
@@ -113,50 +113,50 @@ pub extern "wasm" fn ptr2bytes(ptr : Int, len : Int) -> FixedArray[Byte] =
 
 ///|
 #owned(array)
-pub extern "wasm" fn uint_array2ptr(array : FixedArray[UInt]) -> Int =
+pub extern "wasm" fn uint_array2ptr(array : FixedArray[UInt32]) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
 #owned(array)
-pub extern "wasm" fn uint64_array2ptr(array : FixedArray[UInt64]) -> Int =
+pub extern "wasm" fn uint64_array2ptr(array : FixedArray[UInt64]) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
 #owned(array)
-pub extern "wasm" fn int_array2ptr(array : FixedArray[Int]) -> Int =
+pub extern "wasm" fn int_array2ptr(array : FixedArray[Int32]) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
 #owned(array)
-pub extern "wasm" fn int64_array2ptr(array : FixedArray[Int64]) -> Int =
+pub extern "wasm" fn int64_array2ptr(array : FixedArray[Int64]) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
 #owned(array)
-pub extern "wasm" fn float_array2ptr(array : FixedArray[Float]) -> Int =
+pub extern "wasm" fn float_array2ptr(array : FixedArray[Float]) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
 #owned(array)
-pub extern "wasm" fn double_array2ptr(array : FixedArray[Double]) -> Int =
+pub extern "wasm" fn double_array2ptr(array : FixedArray[Double]) -> Int32 =
   #|(func (param i32) (result i32) local.get 0)
 
 ///|
-pub extern "wasm" fn ptr2uint_array(ptr : Int, len : Int) -> FixedArray[UInt] =
+pub extern "wasm" fn ptr2uint_array(ptr : Int32, len : Int32) -> FixedArray[UInt32] =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
   #| local.get 1 call $moonbit.init_array32
   #| local.get 0)
 
 ///|
-pub extern "wasm" fn ptr2int_array(ptr : Int, len : Int) -> FixedArray[Int] =
+pub extern "wasm" fn ptr2int_array(ptr : Int32, len : Int32) -> FixedArray[Int32] =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
   #| local.get 1 call $moonbit.init_array32
   #| local.get 0)
 
 ///|
-pub extern "wasm" fn ptr2float_array(ptr : Int, len : Int) -> FixedArray[Float] =
+pub extern "wasm" fn ptr2float_array(ptr : Int32, len : Int32) -> FixedArray[Float] =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
   #| local.get 1 call $moonbit.init_array32
@@ -164,8 +164,8 @@ pub extern "wasm" fn ptr2float_array(ptr : Int, len : Int) -> FixedArray[Float] 
 
 ///|
 pub extern "wasm" fn ptr2uint64_array(
-  ptr : Int,
-  len : Int,
+  ptr : Int32,
+  len : Int32,
 ) -> FixedArray[UInt64] =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
@@ -173,7 +173,7 @@ pub extern "wasm" fn ptr2uint64_array(
   #| local.get 0)
 
 ///|
-pub extern "wasm" fn ptr2int64_array(ptr : Int, len : Int) -> FixedArray[Int64] =
+pub extern "wasm" fn ptr2int64_array(ptr : Int32, len : Int32) -> FixedArray[Int64] =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
   #| local.get 1 call $moonbit.init_array64
@@ -181,8 +181,8 @@ pub extern "wasm" fn ptr2int64_array(ptr : Int, len : Int) -> FixedArray[Int64] 
 
 ///|
 pub extern "wasm" fn ptr2double_array(
-  ptr : Int,
-  len : Int,
+  ptr : Int32,
+  len : Int32,
 ) -> FixedArray[Double] =
   #|(func (param i32) (param i32) (result i32)
   #| local.get 0
@@ -191,11 +191,11 @@ pub extern "wasm" fn ptr2double_array(
 
 ///|
 pub fn cabi_realloc(
-  src_offset : Int,
-  src_size : Int,
-  _dst_alignment : Int,
-  dst_size : Int,
-) -> Int {
+  src_offset : Int32,
+  src_size : Int32,
+  _dst_alignment : Int32,
+  dst_size : Int32,
+) -> Int32 {
   // malloc
   if src_offset == 0 && src_size == 0 {
     return malloc(dst_size)

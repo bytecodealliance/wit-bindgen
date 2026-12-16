@@ -48,7 +48,7 @@ pub fn list_param4(a : Array[Array[String]]) -> Unit {
 }
 
 ///|
-pub fn list_param5(a : Array[(Byte, UInt, Byte)]) -> Unit {
+pub fn list_param5(a : Array[(Byte, UInt32, Byte)]) -> Unit {
   guard! a is [(1, 2, 3), (4, 5, 6)]
 
 }
@@ -77,8 +77,8 @@ pub fn list_result3() -> Array[String] {
 ///|
 pub fn list_minmax8(
   a : FixedArray[Byte],
-  b : Array[Int]
-) -> (FixedArray[Byte], Array[Int]) {
+  b : Array[Int32]
+) -> (FixedArray[Byte], Array[Int32]) {
   (a, b)
 }
 
@@ -92,9 +92,9 @@ pub fn list_minmax16(
 
 ///|
 pub fn list_minmax32(
-  a : FixedArray[UInt],
-  b : FixedArray[Int]
-) -> (FixedArray[UInt], FixedArray[Int]) {
+  a : FixedArray[UInt32],
+  b : FixedArray[Int32]
+) -> (FixedArray[UInt32], FixedArray[Int32]) {
   (a, b)
 }
 
@@ -130,7 +130,7 @@ pub fn wasi_http_headers_roundtrip(a : Array[(String, FixedArray[Byte])]) -> Arr
 }
 
 ///|
-pub fn allocated_bytes() -> UInt {
+pub fn allocated_bytes() -> UInt32 {
   // not quite sure about this
   0
 }

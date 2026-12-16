@@ -43,7 +43,7 @@ pub fn run() -> Unit {
   let bytes : FixedArray[Byte] = [1, 2, 3, 4]
   let unsigned_shorts : FixedArray[UInt16] = [100, 200]
   let signed_shorts : FixedArray[Int16] = [-10, 20]
-  let words : FixedArray[UInt] = [10, 20, 30]
+  let words : FixedArray[UInt32] = [10, 20, 30]
   let nested = @to-test.CanonicalLists::{
     bytes: [5, 6, 7],
     unsigned_shorts: [300, 400],

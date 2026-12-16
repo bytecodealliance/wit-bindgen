@@ -16,12 +16,12 @@ priv enum State {
 
 ///|
 struct Coroutine {
-  coro_id : Int
+  coro_id : Int32
   mut state : State
   mut shielded : Bool
   mut cancelled : Bool
   mut ready : Bool
-  downstream : Map[Int, Coroutine]
+  downstream : Map[Int32, Coroutine]
 }
 
 ///|
@@ -187,9 +187,9 @@ pub async fn protect_from_cancel(f : async () -> Unit) -> Unit {
 
 ///|
 priv struct Scheduler {
-  mut coro_id : Int
+  mut coro_id : Int32
   mut curr_coro : Coroutine?
-  mut blocking : Int
+  mut blocking : Int32
   run_later : @deque.Deque[Coroutine]
 }
 

@@ -30,7 +30,7 @@ mod ffi;
 mod pkg;
 
 // Assumptions:
-// - Data: u8 -> Byte, s8 | s32 -> Int, s16 -> Int16, u16 -> UInt16, u32 -> UInt, s64 -> Int64, u64 -> UInt64, f32 -> Float, f64 -> Double, address -> Int
+// - Data: u8 -> Byte, s8 | s32 -> Int32, s16 -> Int16, u16 -> UInt16, u32 -> UInt32, s64 -> Int64, u64 -> UInt64, f32 -> Float, f64 -> Double, address -> Int32
 // - Encoding: UTF16
 // - Lift/Lower list<T>: representation-compatible elements -> FixedArray[T], otherwise Array[T]
 // Organization:
@@ -677,7 +677,7 @@ impl InterfaceGenerator<'_> {
         };
 
         let cleanup_list = if needs_cleanup_list {
-            "let cleanup_list : Array[Int] = []"
+            "let cleanup_list : Array[Int32] = []"
         } else {
             ""
         };
@@ -782,7 +782,7 @@ impl InterfaceGenerator<'_> {
         );
 
         let cleanup_list = if bindgen.needs_cleanup_list {
-            "let cleanup_list : Array[Int] = []"
+            "let cleanup_list : Array[Int32] = []"
         } else {
             ""
         };
@@ -1014,9 +1014,9 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
 
         let derives = self.emit_derives(false);
         let declaration = if self.derive_opts.derive_error && name.contains("Error") {
-            format!("suberror {name} {{ {name}(Int) }}")
+            format!("suberror {name} {{ {name}(Int32) }}")
         } else {
-            format!("struct {name}(Int)")
+            format!("struct {name}(Int32)")
         };
 
         uwrite!(
@@ -1052,7 +1052,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 &mut self.ffi,
                 r#"
                 ///|
-                fn wasmImportResourceDrop{name}(resource : Int) = "{drop_module}" "{drop_name}"
+                fn wasmImportResourceDrop{name}(resource : Int32) = "{drop_module}" "{drop_name}"
                 "#,
             )
         } else {
@@ -1085,11 +1085,11 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 r#"
                 ///|
                 /// Creates a new resource with the given `rep` as its representation and returning the handle to this resource.
-                pub fn {name}::new(rep : Int) -> {name} {{
+                pub fn {name}::new(rep : Int32) -> {name} {{
                     {name}::{name}(wasmExportResourceNew{name}(rep))
                 }}
                 ///|
-                fn wasmExportResourceNew{name}(rep : Int) -> Int = "{new_module}" "{new_name}"
+                fn wasmExportResourceNew{name}(rep : Int32) -> Int32 = "{new_module}" "{new_name}"
 
                 ///|
                 /// Drops a resource handle.
@@ -1098,16 +1098,16 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                     wasmExportResourceDrop{name}(resource)
                 }}
                 ///|
-                fn wasmExportResourceDrop{name}(resource : Int) = "{drop_module}" "{drop_name}"
+                fn wasmExportResourceDrop{name}(resource : Int32) = "{drop_module}" "{drop_name}"
 
                 ///|
-                /// Gets the `Int` representation of the resource pointed to the given handle.
-                pub fn {name}::rep(self : Self) -> Int {{
+                /// Gets the `Int32` representation of the resource pointed to the given handle.
+                pub fn {name}::rep(self : Self) -> Int32 {{
                     let {name}(resource) = self
                     wasmExportResourceRep{name}(resource)
                 }}
                 ///|
-                fn wasmExportResourceRep{name}(resource : Int) -> Int = "{rep_module}" "{rep_name}"
+                fn wasmExportResourceRep{name}(resource : Int32) -> Int32 = "{rep_module}" "{rep_name}"
                 "#,
             );
 
@@ -1130,7 +1130,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 r#"
                 ///|
                 #doc(hidden)
-                pub fn {func_name}(handle : Int) -> Unit {{
+                pub fn {func_name}(handle : Int32) -> Unit {{
                     {name}::dtor({name}(handle))
                 }}
                 "#,
@@ -1149,7 +1149,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 ///|
                 #export_name({export_name:?})
                 #doc(hidden)
-                pub fn {func_name}(handle : Int) -> Unit {{
+                pub fn {func_name}(handle : Int32) -> Unit {{
                     {}{func_name}(handle)
                 }}
                 "#,
@@ -1168,7 +1168,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
 
         let ty = match flags.repr() {
             FlagsRepr::U8 => "Byte",
-            FlagsRepr::U16 | FlagsRepr::U32(1) => "UInt",
+            FlagsRepr::U16 | FlagsRepr::U32(1) => "UInt32",
             FlagsRepr::U32(2) => "UInt64",
             _ => unreachable!(), // https://github.com/WebAssembly/component-model/issues/370
         };
@@ -1244,7 +1244,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             ",
             match ty {
                 "Byte" => "b'\\x00'",
-                "UInt" => "0U",
+                "UInt32" => "0U",
                 "UInt64" => "0UL",
                 _ => unreachable!(),
             }
@@ -1350,7 +1350,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             self.src,
             "
             ///|
-            pub fn {name}::ordinal(self : {name}) -> Int {{
+            pub fn {name}::ordinal(self : {name}) -> Int32 {{
               match self {{
                 {cases}
               }}
@@ -1371,7 +1371,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             self.src,
             "
             ///|
-            pub fn {name}::from(self : Int) -> {name} {{
+            pub fn {name}::from(self : Int32) -> {name} {{
               match self {{
                 {cases}
                 _ => panic()
@@ -1720,7 +1720,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             | Instruction::CoreF32FromF32 => results.push(operands[0].clone()),
 
             Instruction::CharFromI32 => {
-                results.push(format!("Int::unsafe_to_char({})", operands[0]))
+                results.push(format!("Int32::unsafe_to_char({})", operands[0]))
             }
             Instruction::I32FromChar => results.push(format!("({}).to_int()", operands[0])),
 
@@ -3020,7 +3020,7 @@ fn perform_cast(op: &str, cast: &Bitcast) -> String {
         Bitcast::F64ToI64 => {
             format!("({op}).reinterpret_as_int64()")
         }
-        Bitcast::LToI64 | Bitcast::PToP64 | Bitcast::I32ToI64 => format!("Int::to_int64({op})"),
+        Bitcast::LToI64 | Bitcast::PToP64 | Bitcast::I32ToI64 => format!("Int32::to_int64({op})"),
         Bitcast::I64ToL | Bitcast::P64ToP | Bitcast::I64ToI32 => format!("Int64::to_int({op})"),
         Bitcast::I64ToP64
         | Bitcast::P64ToI64
@@ -3041,13 +3041,13 @@ fn perform_cast(op: &str, cast: &Bitcast) -> String {
 
 fn wasm_type(ty: WasmType) -> &'static str {
     match ty {
-        WasmType::I32 => "Int",
+        WasmType::I32 => "Int32",
         WasmType::I64 => "Int64",
         WasmType::F32 => "Float",
         WasmType::F64 => "Double",
-        WasmType::Pointer => "Int",
+        WasmType::Pointer => "Int32",
         WasmType::PointerOrI64 => "Int64",
-        WasmType::Length => "Int",
+        WasmType::Length => "Int32",
     }
 }
 
@@ -3394,7 +3394,7 @@ mod tests {
         );
 
         let source = file(&files, "interface/a/b/types/top.mbt");
-        assert!(source.contains("@async-core.Future[UInt]"), "{source}");
+        assert!(source.contains("@async-core.Future[UInt32]"), "{source}");
         let package = file(&files, "interface/a/b/types/moon.pkg");
         assert!(
             package.contains("supported_targets = \"wasm\""),
@@ -3448,13 +3448,13 @@ mod tests {
         let source = file(&files, "interface/a/b/types/top.mbt");
         assert!(
             source.contains(
-                "///|\n#derive(Debug, Eq)\npub(all) struct Plain {\n      value : UInt\n}"
+                "///|\n#derive(Debug, Eq)\npub(all) struct Plain {\n      value : UInt32\n}"
             ),
             "{source}"
         );
         assert!(
             source.contains(
-                "///|\npub(all) struct Nested {\n      value : @async-core.Future[UInt]?\n}"
+                "///|\npub(all) struct Nested {\n      value : @async-core.Future[UInt32]?\n}"
             ),
             "{source}"
         );
@@ -3485,7 +3485,7 @@ mod tests {
         let import = file(&files, "world/runner/import.mbt");
         assert!(import.contains("pub fn exchange("));
         assert!(import.contains("@async-core.Stream[Byte]"));
-        assert!(import.contains("@async-core.Future[UInt]"));
+        assert!(import.contains("@async-core.Future[UInt32]"));
         assert!(!import.contains("pub async fn exchange"));
         assert!(!import.contains("background_group"));
         let call = import.find("wasmImportExchange").unwrap();
@@ -3564,7 +3564,7 @@ mod tests {
             "runner",
         );
         let sink = file(&runtime, "async-core/async_trait.mbt");
-        assert!(sink.contains("priv write_window_size : Int"));
+        assert!(sink.contains("priv write_window_size : Int32"));
         assert!(sink.contains("data.length() < self.write_window_size"));
         assert!(sink.contains("FixedArray::from_array(data[:length])"));
         assert!(sink.contains("data[:length].to_fixedarray()"));
@@ -3590,6 +3590,29 @@ mod tests {
         assert!(
             top.contains("pub fn roundtrip(unsigned : UInt16, signed : Int16) -> (UInt16, Int16)"),
             "u16 and s16 must preserve their public element widths: {top}"
+        );
+    }
+
+    #[test]
+    fn wit_type_names_do_not_shadow_32_bit_integers() {
+        let files = generate(
+            r#"
+            package a:b;
+
+            interface api {
+                record int32 { value: s32 }
+                record u-int32 { value: u32 }
+                convert: func(x: int32, y: u-int32) -> tuple<s32, u32>;
+            }
+
+            world client { import api; }
+            "#,
+            "client",
+        );
+        let top = file(&files, "interface/a/b/api/top.mbt");
+        assert!(
+            top.contains("pub fn convert(x : Int32_, y : UInt32_) -> (Int32, UInt32)"),
+            "{top}"
         );
     }
 
@@ -3633,12 +3656,12 @@ mod tests {
         assert!(
             ffi.contains(
                 "#unsafe_skip_stub_check\n#borrow(p0, p2, p4, p6, p8, p10)\nfn wasmImportSend(\
-                 p0 : FixedArray[Byte], p1 : Int, \
-                 p2 : FixedArray[UInt16], p3 : Int, \
-                 p4 : FixedArray[Int16], p5 : Int, \
-                 p6 : FixedArray[UInt], p7 : Int, \
-                 p8 : FixedArray[UInt], p9 : Int, \
-                 p10 : FixedArray[Bool], p11 : Int)"
+                 p0 : FixedArray[Byte], p1 : Int32, \
+                 p2 : FixedArray[UInt16], p3 : Int32, \
+                 p4 : FixedArray[Int16], p5 : Int32, \
+                 p6 : FixedArray[UInt32], p7 : Int32, \
+                 p8 : FixedArray[UInt32], p9 : Int32, \
+                 p10 : FixedArray[Bool], p11 : Int32)"
             ),
             "the imported FFI must borrow arrays while retaining explicit lengths: {ffi}"
         );
@@ -3677,7 +3700,7 @@ mod tests {
             "non-canonical lists must retain generic lowering: {top}"
         );
         assert!(
-            ffi.contains("fn wasmImportSend(p0 : Int, p1 : Int)") && !ffi.contains("#borrow"),
+            ffi.contains("fn wasmImportSend(p0 : Int32, p1 : Int32)") && !ffi.contains("#borrow"),
             "non-canonical list parameters must retain the raw canonical ABI: {ffi}"
         );
     }
@@ -3745,7 +3768,7 @@ mod tests {
             "lists stored in an indirect argument area still need integer pointers: {top}"
         );
         assert!(
-            ffi.contains("fn wasmImportSend(p0 : Int)") && !ffi.contains("#borrow"),
+            ffi.contains("fn wasmImportSend(p0 : Int32)") && !ffi.contains("#borrow"),
             "an indirect import receives only its argument-area pointer: {ffi}"
         );
     }
@@ -3764,7 +3787,7 @@ mod tests {
         let public = file(&files, "gen/world/service/top.mbt");
         assert!(
             public.contains(
-                "background_group : UInt, background_group0 : @async-core.TaskGroup[Unit]"
+                "background_group : UInt32, background_group0 : @async-core.TaskGroup[Unit]"
             ),
             "{public}"
         );
@@ -3801,7 +3824,7 @@ mod tests {
 
         let public = file(&files, "gen/interface/a/b/handler/top.mbt");
         assert!(public.contains("input : @async-core.Stream[Byte]"));
-        assert!(public.contains("ready : @async-core.Future[UInt]"));
+        assert!(public.contains("ready : @async-core.Future[UInt32]"));
         assert!(public.contains("background_group : @async-core.TaskGroup[Unit]"));
         for internal_name in [
             "CMFuture",
@@ -4016,7 +4039,7 @@ mod tests {
             "client",
         );
         let top = file(&files, "interface/test/fixed-array/api/top.mbt");
-        assert!(top.contains("FixedArray[UInt]"), "{top}");
+        assert!(top.contains("FixedArray[UInt32]"), "{top}");
         assert!(top.contains(".length() != 2"), "{top}");
         assert!(top.contains(".length() != 20"), "{top}");
 

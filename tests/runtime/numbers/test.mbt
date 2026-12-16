@@ -7,7 +7,7 @@ pub fn roundtrip_u8(a : Byte) -> Byte {
 }
 
 ///|
-pub fn roundtrip_s8(a : Int) -> Int {
+pub fn roundtrip_s8(a : Int32) -> Int32 {
   a
 }
 
@@ -22,12 +22,12 @@ pub fn roundtrip_s16(a : Int16) -> Int16 {
 }
 
 ///|
-pub fn roundtrip_u32(a : UInt) -> UInt {
+pub fn roundtrip_u32(a : UInt32) -> UInt32 {
   a
 }
 
 ///|
-pub fn roundtrip_s32(a : Int) -> Int {
+pub fn roundtrip_s32(a : Int32) -> Int32 {
   a
 }
 
@@ -57,14 +57,14 @@ pub fn roundtrip_char(a : Char) -> Char {
 }
 
 ///|
-let global_ref : Ref[UInt] = { val: 0U }
+let global_ref : Ref[UInt32] = { val: 0U }
 
 ///|
-pub fn set_scalar(a : UInt) -> Unit {
+pub fn set_scalar(a : UInt32) -> Unit {
   global_ref.val = a
 }
 
 ///|
-pub fn get_scalar() -> UInt {
+pub fn get_scalar() -> UInt32 {
   global_ref.val
 }

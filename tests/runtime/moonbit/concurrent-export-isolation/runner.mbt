@@ -23,7 +23,7 @@ pub async fn run(background_group : @async-core.TaskGroup[Unit]) -> Unit {
     allow_failure=true,
   )
   let completed = background_group.spawn(
-    async fn() -> UInt { @operations.complete_now() },
+    async fn() -> UInt32 { @operations.complete_now() },
     allow_failure=true,
   )
   guard isolated.wait() else { panic() }
@@ -42,7 +42,7 @@ pub async fn run(background_group : @async-core.TaskGroup[Unit]) -> Unit {
     allow_failure=true,
   )
   let completing = background_group.spawn(
-    async fn() -> UInt {
+    async fn() -> UInt32 {
       let result = @operations.complete_now()
       let signal : FixedArray[Unit] = [()]
       guard gate_sink.write_all(signal[:]) else { panic() }
@@ -63,7 +63,7 @@ pub async fn run(background_group : @async-core.TaskGroup[Unit]) -> Unit {
     }),
   )
   let completing_while_stream_is_held = background_group.spawn(
-    async fn() -> UInt { @operations.complete_now() },
+    async fn() -> UInt32 { @operations.complete_now() },
     allow_failure=true,
   )
 

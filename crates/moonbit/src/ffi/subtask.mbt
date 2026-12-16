@@ -1,17 +1,17 @@
 ///|
 pub struct Subtask {
-  handle : Int
-  mut code : Int?
+  handle : Int32
+  mut code : Int32?
   mut dropped : Bool
 }
 
 ///|
-pub fn Subtask::from_handle(handle : Int, code? : Int) -> Subtask {
+pub fn Subtask::from_handle(handle : Int32, code? : Int32) -> Subtask {
   { handle, code, dropped: false }
 }
 
 ///|
-pub impl Waitable for Subtask with update(self, code~ : Int) -> Unit {
+pub impl Waitable for Subtask with update(self, code~ : Int32) -> Unit {
   self.code = Some(code)
 }
 
@@ -21,7 +21,7 @@ pub impl Eq for Subtask with equal(self, other) -> Bool {
 }
 
 ///|
-pub impl Waitable for Subtask with handle(self) -> Int {
+pub impl Waitable for Subtask with handle(self) -> Int32 {
   self.handle
 }
 
