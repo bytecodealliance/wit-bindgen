@@ -8,6 +8,7 @@
 //@   "example/background-hook/interface/wasi/http/types" @types,
 //@ }
 //@
+//@ warnings = "-result_error_return"
 //@ supported_targets = "wasm"
 //@ '''
 

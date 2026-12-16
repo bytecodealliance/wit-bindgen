@@ -8,7 +8,7 @@
 //@   "my/test/interface/my/test/test-interface" @test-interface,
 //@ }
 //@
-//@ warnings = "-44"
+//@ warnings = "-invalid_inline_wasm"
 //@
 //@ supported_targets = "wasm"
 //@ '''

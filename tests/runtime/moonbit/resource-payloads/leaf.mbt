@@ -6,7 +6,7 @@
 //@   "moonbitlang/core/encoding/utf8" @utf8,
 //@ }
 //@
-//@ warnings = "-44"
+//@ warnings = "-invalid_inline_wasm"
 //@
 //@ supported_targets = "wasm"
 //@ '''

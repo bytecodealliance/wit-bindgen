@@ -22,8 +22,8 @@ priv struct CondVarWaiter {
 
 ///|
 /// A condition variable for synchronization between tasks.
-pub struct CondVar {
-  priv waiters : @deque.Deque[CondVarWaiter]
+struct CondVar {
+  waiters : @deque.Deque[CondVarWaiter]
 }
 
 ///|

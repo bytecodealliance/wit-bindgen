@@ -15,8 +15,8 @@
 ///|
 /// A mutex for synchronization between tasks.
 #valtype
-pub struct Mutex {
-  priv semaphore : Semaphore
+struct Mutex {
+  semaphore : Semaphore
 }
 
 ///|

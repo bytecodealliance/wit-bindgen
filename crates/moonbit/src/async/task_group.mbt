@@ -35,13 +35,13 @@ priv struct GroupDeferBlock(async () -> Unit nocancel)
 ///
 /// The type parameter `X` in `TaskGroup[X]` is the result type of the group,
 /// see `with_task_group` for more detail.
-pub struct TaskGroup[X] {
-  priv children : Set[Coroutine]
-  priv parent : Coroutine
-  priv mut waiting : Int
-  priv mut state : TaskGroupState
-  priv mut result : X?
-  priv group_defer : Array[GroupDeferBlock]
+struct TaskGroup[X] {
+  children : Set[Coroutine]
+  parent : Coroutine
+  mut waiting : Int
+  mut state : TaskGroupState
+  mut result : X?
+  group_defer : Array[GroupDeferBlock]
 }
 
 ///|
@@ -91,7 +91,7 @@ fn[X] TaskGroup::spawn_coroutine(
   }
 
   let coro = spawn(worker)
-  self.children.add(coro)
+  self.children.insert(coro)
   if !(self.state is Running) {
     coro.cancel()
   }
@@ -161,7 +161,7 @@ pub fn[G, X] TaskGroup::spawn(
   no_wait? : Bool = false,
   allow_failure? : Bool = false,
 ) -> Task[X] {
-  let value = @ref.new(Option::None)
+  let value = Ref(Option::None)
   let coro = self.spawn_coroutine(
     () => value.val = Some(f()),
     no_wait~,

@@ -166,8 +166,8 @@ impl MoonBit {
             uwriteln!(moon_pkg, "{}", deps.join("\n"));
             moon_pkg.push_str("}\n\n");
         }
-        // Disable warning for invalid inline wasm.
-        moon_pkg.push_str("warnings = \"-44\"\n");
+        // WIT results carry errors as data even when --derive-error generates a suberror.
+        moon_pkg.push_str("warnings = \"-invalid_inline_wasm-result_error_return\"\n");
         let imports_async_core =
             imports.is_some_and(|imports| imports.packages.contains_key(ASYNC_CORE_DIR));
         if imports_async_core || (link && self.async_support.is_required()) {
@@ -3364,6 +3364,42 @@ mod tests {
     }
 
     #[test]
+    fn wit_results_preserve_derived_errors_as_data() {
+        let wit = r#"
+            package a:b;
+            interface api {
+                enum error-code { failed }
+                type outcome = result<u32, error-code>;
+                read: func() -> outcome;
+                later: async func() -> future<outcome>;
+            }
+            world client { import api; }
+        "#;
+        let mut opts = Opts {
+            gen_dir: "gen".into(),
+            ..Opts::default()
+        };
+        opts.derive.derive_error = true;
+        let files = try_generate_with_opts(wit, "client", opts).unwrap();
+        let api = file(&files, "interface/a/b/api/top.mbt");
+        assert!(api.contains("pub fn read() -> Result[UInt, ErrorCode]"));
+        assert!(
+            api.contains("pub async fn later() -> @async-core.Future[Result[UInt, ErrorCode]]")
+        );
+        for (path, contents) in files.iter() {
+            let text = std::str::from_utf8(contents).unwrap();
+            if path.ends_with("moon.pkg") {
+                assert!(
+                    text.contains("warnings = \"-invalid_inline_wasm-result_error_return\""),
+                    "{path}"
+                );
+            } else if path.ends_with(".mbt") {
+                assert!(!text.contains("result_error_return"), "{path}");
+            }
+        }
+    }
+
+    #[test]
     fn sync_functions_with_endpoints_remain_sync() {
         let files = generate(
             r#"
@@ -3461,7 +3497,7 @@ mod tests {
             "runner",
         );
         let sink = file(&runtime, "async-core/async_trait.mbt");
-        assert!(sink.contains("priv write_window_size : Int"));
+        assert!(sink.contains("write_window_size : Int"));
         assert!(sink.contains("data.length() < self.write_window_size"));
         assert!(sink.contains("FixedArray::from_array(data[:length])"));
         assert!(sink.contains("data[:length].to_fixedarray()"));
@@ -3548,19 +3584,19 @@ mod tests {
         assert!(!coroutine.contains("fn pause()"));
         assert!(!coroutine.contains("wait_until"));
         let task = file(&files, "async-core/async_task.mbt");
-        assert!(task.contains("pub struct Task[X] {\n  priv value : Ref[X?]"));
+        assert!(task.contains("\nstruct Task[X] {\n  value : Ref[X?]"));
         let promise = file(&files, "async-core/async_promise.mbt");
-        assert!(promise.contains("pub struct Promise[X]"));
+        assert!(promise.contains("\nstruct Promise[X]"));
         assert!(promise.contains("pub fn[X] Future::new()"));
         assert!(promise.contains("pub fn[X] Promise::complete"));
         let semaphore = file(&files, "async-core/async_semaphore.mbt");
         assert!(semaphore.contains("pub struct Semaphore"));
         assert!(semaphore.contains("pub async fn Semaphore::acquire"));
         let cond_var = file(&files, "async-core/async_cond_var.mbt");
-        assert!(cond_var.contains("pub struct CondVar"));
+        assert!(cond_var.contains("\nstruct CondVar"));
         assert!(cond_var.contains("pub async fn CondVar::wait"));
         let mutex = file(&files, "async-core/async_mutex.mbt");
-        assert!(mutex.contains("pub struct Mutex"));
+        assert!(mutex.contains("\nstruct Mutex"));
         assert!(mutex.contains("pub async fn Mutex::acquire"));
 
         let async_core = files

@@ -7,7 +7,7 @@
 //@   "test/moonbit-concurrent-export-isolation/interface/test/moonbit-concurrent-export-isolation/operations" @operations,
 //@ }
 //@
-//@ warnings = "-44"
+//@ warnings = "-invalid_inline_wasm"
 //@
 //@ supported_targets = "wasm"
 //@ '''
