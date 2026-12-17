@@ -49,7 +49,7 @@ pub struct Opts {
     #[cfg_attr(feature = "clap", clap(flatten))]
     pub derive: DeriveOpts,
 
-    /// Whether or not to generate stub files ; useful for update after WIT change
+    /// Skip moon.mod and the moon.pkg files for exported interfaces and world functions
     #[cfg_attr(feature = "clap", arg(long, default_value_t = false))]
     pub ignore_stub: bool,
 
@@ -150,6 +150,28 @@ impl MoonBit {
             ffi_imports: HashSet::new(),
             derive_opts,
             interface,
+        }
+    }
+
+    fn write_export_package(&self, files: &mut Files, name: &str, fragment: InterfaceFragment) {
+        let directory = name.replace('.', "/");
+        let mut src = Source::default();
+        wit_bindgen_core::generated_preamble(&mut src, VERSION);
+        uwriteln!(src, "{}", fragment.src);
+        uwriteln!(src, "{}", fragment.ffi);
+        for builtin in fragment.builtins {
+            uwriteln!(src, "{}", builtin);
+        }
+        files.push(&format!("{directory}/ffi.mbt"), indent(&src).as_bytes());
+
+        if !self.opts.ignore_stub {
+            let mut moon_pkg = Source::default();
+            self.write_moon_pkg(
+                &mut moon_pkg,
+                self.pkg_resolver.package_import.get(name),
+                false,
+            );
+            files.push(&format!("{directory}/moon.pkg"), moon_pkg.as_bytes());
         }
     }
 
@@ -410,47 +432,15 @@ impl WorldGenerator for MoonBit {
 
         let fragment = r#gen.finish();
 
-        // Write files
+        if let Some(content) = &resolve.interfaces[id].docs.contents
+            && !content.is_empty()
         {
-            let directory = name.replace('.', "/");
-
-            // README
-            if let Some(content) = &resolve.interfaces[id].docs.contents
-                && !content.is_empty()
-            {
-                files.push(
-                    &format!("{}/README.md", name.replace(".", "/")),
-                    content.as_bytes(),
-                );
-            }
-            // Source
-            let mut src = Source::default();
-            wit_bindgen_core::generated_preamble(&mut src, VERSION);
-            uwriteln!(src, "{}", fragment.src);
-            files.push(&format!("{directory}/top.mbt"), indent(&src).as_bytes());
-
-            if !self.opts.ignore_stub {
-                // moon.pkg
-                let mut moon_pkg = Source::default();
-                self.write_moon_pkg(
-                    &mut moon_pkg,
-                    self.pkg_resolver.package_import.get(&name),
-                    false,
-                );
-                files.push(&format!("{directory}/moon.pkg"), moon_pkg.as_bytes());
-            }
-
-            // FFI
-            let mut ffi = Source::default();
-            wit_bindgen_core::generated_preamble(&mut ffi, VERSION);
-
-            uwriteln!(&mut ffi, "{}", fragment.ffi);
-            for b in fragment.builtins.iter() {
-                uwriteln!(ffi, "{}", b);
-            }
-            files.push(&format!("{directory}/ffi.mbt",), indent(&ffi).as_bytes());
+            files.push(
+                &format!("{}/README.md", name.replace('.', "/")),
+                content.as_bytes(),
+            );
         }
-
+        self.write_export_package(files, &name, fragment);
         Ok(())
     }
 
@@ -474,36 +464,7 @@ impl WorldGenerator for MoonBit {
 
         let fragment = r#gen.finish();
 
-        // Write files
-        {
-            let directory = name.replace('.', "/");
-            // Source
-            let mut src = Source::default();
-            wit_bindgen_core::generated_preamble(&mut src, VERSION);
-            uwriteln!(src, "{}", fragment.src);
-            files.push(&format!("{directory}/top.mbt"), indent(&src).as_bytes());
-
-            if !self.opts.ignore_stub {
-                // moon.pkg
-                let mut moon_pkg = Source::default();
-                self.write_moon_pkg(
-                    &mut moon_pkg,
-                    self.pkg_resolver.package_import.get(&name),
-                    false,
-                );
-                files.push(&format!("{directory}/moon.pkg"), moon_pkg.as_bytes());
-            }
-
-            // FFI
-            let mut export = Source::default();
-            wit_bindgen_core::generated_preamble(&mut export, VERSION);
-            uwriteln!(&mut export, "{}", fragment.ffi);
-            for b in fragment.builtins.iter() {
-                uwriteln!(&mut export, "{}", b);
-            }
-            files.push(&format!("{directory}/ffi.mbt",), indent(&export).as_bytes());
-        }
-
+        self.write_export_package(files, &name, fragment);
         Ok(())
     }
 
@@ -3364,6 +3325,36 @@ mod tests {
     }
 
     #[test]
+    fn export_packages_keep_declarations_and_wrappers_together() {
+        let files = generate(
+            r#"
+            package a:b;
+            interface api {
+                record input { value: u32 }
+                read: func(x: input) -> result<u32, s32>;
+            }
+            world service {
+                export api;
+                export run: func();
+            }
+            "#,
+            "service",
+        );
+        for (package, name, wrapper) in [
+            ("gen/interface/a/b/api", "read", "wasmExportRead"),
+            ("gen/world/service", "run", "wasmExportRun"),
+        ] {
+            let ffi = file(&files, &format!("{package}/ffi.mbt"));
+            assert!(ffi.contains(&format!("declare pub fn {name}(")), "{ffi}");
+            assert!(ffi.contains(&format!("pub fn {wrapper}(")), "{ffi}");
+            assert!(!files.iter().any(|(p, _)| p == format!("{package}/top.mbt")));
+        }
+        let api = file(&files, "gen/interface/a/b/api/ffi.mbt");
+        assert!(api.contains("struct Input {"));
+        assert!(api.contains("read(x : Input) -> Result[UInt32, Int32]"));
+    }
+
+    #[test]
     fn integer_bindings_distinguish_builtin_and_user_defined_types() {
         let files = generate(
             r#"
@@ -3538,14 +3529,13 @@ mod tests {
             "#,
             "service",
         );
-        let public = file(&files, "gen/world/service/top.mbt");
+        let wrapper = file(&files, "gen/world/service/ffi.mbt");
         assert!(
-            public.contains(
+            wrapper.contains(
                 "background_group : UInt32, background_group0 : @async-core.TaskGroup[Unit]"
             ),
-            "{public}"
+            "{wrapper}"
         );
-        let wrapper = file(&files, "gen/world/service/ffi.mbt");
         assert!(
             wrapper.contains("with_task_group(async fn(background_group0)"),
             "{wrapper}"
@@ -3576,7 +3566,11 @@ mod tests {
             "service",
         );
 
-        let public = file(&files, "gen/interface/a/b/handler/top.mbt");
+        let wrapper = file(&files, "gen/interface/a/b/handler/ffi.mbt");
+        let public = wrapper
+            .lines()
+            .find(|line| line.starts_with("declare pub async fn handle("))
+            .unwrap();
         assert!(public.contains("input : @async-core.Stream[Byte]"));
         assert!(public.contains("ready : @async-core.Future[UInt32]"));
         assert!(public.contains("background_group : @async-core.TaskGroup[Unit]"));
@@ -3591,7 +3585,6 @@ mod tests {
             assert!(!public.contains(internal_name));
         }
 
-        let wrapper = file(&files, "gen/interface/a/b/handler/ffi.mbt");
         assert!(wrapper.contains("with_task_group(async fn(background_group)"));
         let root_wrapper = file(&files, "gen/ffi.mbt");
         for ffi in [wrapper, root_wrapper] {
