@@ -29,7 +29,7 @@ priv enum State {
 
 ///|
 priv struct Coroutine {
-  coro_id : Int
+  coro_id : Int32
   lane : TaskLane
   mut state : State
   mut shielded : Bool
