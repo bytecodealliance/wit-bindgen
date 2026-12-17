@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/deque" @deque,
   "moonbitlang/core/set" @set,
+  "moonbitlang/core/sorted_map" @sorted_map,
 }
 
 warnings = "-invalid_inline_wasm-result_error_return"
