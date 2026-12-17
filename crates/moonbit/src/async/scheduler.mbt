@@ -14,7 +14,7 @@
 
 ///|
 priv struct Scheduler {
-  mut coro_id : Int
+  mut coro_id : Int32
   mut curr_coro : Coroutine?
 }
 
@@ -23,7 +23,7 @@ priv struct Scheduler {
 /// not `ComponentTaskState`, so a retired task cannot be kept alive by an RC
 /// cycle through its registry entry or subscribers.
 priv struct TaskLane {
-  mut blocking : Int
+  mut blocking : Int32
   run_later : @deque.Deque[Coroutine]
   mut wakeup : TaskWakeup?
 }

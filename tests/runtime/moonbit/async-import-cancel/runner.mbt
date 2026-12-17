@@ -12,7 +12,7 @@
 //@ '''
 
 ///|
-async fn settle_leaf_counts(expected_drops : UInt) -> Unit {
+async fn settle_leaf_counts(expected_drops : UInt32) -> Unit {
   for _ in 0..<32 {
     if @pending.leaf_live_count() == 0U &&
       @pending.leaf_drop_count() == expected_drops {

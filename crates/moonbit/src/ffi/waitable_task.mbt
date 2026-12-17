@@ -9,17 +9,17 @@ priv enum TaskStatus {
 /// A `Task` represents a waitable task context that can manage waitables and child coroutines.
 /// 
 struct Task {
-  id : Int
-  children : Map[Int, (&Waitable, Coroutine)]
+  id : Int32
+  children : Map[Int32, (&Waitable, Coroutine)]
   task_defer : Array[() -> Unit raise]
-  resources : @deque.Deque[Int]
+  resources : @deque.Deque[Int32]
   mut task : Coroutine?
-  mut waiting : Int
+  mut waiting : Int32
   mut status : TaskStatus
 }
 
 ///|
-pub let task_map : Map[Int, Task] = {}
+pub let task_map : Map[Int32, Task] = {}
 
 ///|
 pub fn Task::new() -> Task {
@@ -38,7 +38,7 @@ pub fn Task::new() -> Task {
 }
 
 ///|
-pub fn Task::from_raw(raw : Int) -> Task {
+pub fn Task::from_raw(raw : Int32) -> Task {
   guard raw != 0
   context_set(raw)
   _async_debug("context-set(\{raw})")
@@ -79,13 +79,13 @@ pub fn Task::is_done(self : Self) -> Bool {
 }
 
 ///|
-pub fn Task::handle(self : Self) -> Int {
+pub fn Task::handle(self : Self) -> Int32 {
   self.id
 }
 
 ///|
-pub fn Task::blocking_wait(self : Self) -> (Int, Int, Int) {
-  let result : FixedArray[Int] = FixedArray::make(2, 0)
+pub fn Task::blocking_wait(self : Self) -> (Int32, Int32, Int32) {
+  let result : FixedArray[Int32] = FixedArray::make(2, 0)
   let result_ptr = int_array2ptr(result)
   let event0 = waitable_set_wait(self.id, result_ptr)
   _async_debug("waitable_set_wait(\{event0}, \{result[0]}, \{result[1]})")
@@ -93,8 +93,8 @@ pub fn Task::blocking_wait(self : Self) -> (Int, Int, Int) {
 }
 
 ///|
-pub fn Task::blocking_poll(self : Self) -> (Int, Int, Int) {
-  let result : FixedArray[Int] = FixedArray::make(2, 0)
+pub fn Task::blocking_poll(self : Self) -> (Int32, Int32, Int32) {
+  let result : FixedArray[Int32] = FixedArray::make(2, 0)
   let result_ptr = int_array2ptr(result)
   let event0 = waitable_set_poll(self.id, result_ptr)
   _async_debug("waitable-set-poll(\{event0}, \{result[0]}, \{result[1]})")
@@ -177,7 +177,7 @@ pub fn Task::add_defer(self : Self, f : () -> Unit raise) -> Unit {
 }
 
 ///|
-pub fn callback(event : Int, waitable_id : Int, code : Int) -> Int {
+pub fn callback(event : Int32, waitable_id : Int32, code : Int32) -> Int32 {
   let event = Event::decode(event)
   _async_debug("callback(\{event}, \{waitable_id}, \{code})")
   let task = match current_waitable_set() {

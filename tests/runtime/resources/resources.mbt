@@ -9,25 +9,25 @@
 //@ '''
 
 ///|
-let x : Map[Int, Int] = Map([])
+let x : Map[Int32, Int32] = Map([])
 
 ///|
-let x_counter : Ref[Int] = { val: 1 }
+let x_counter : Ref[Int32] = { val: 1 }
 
 ///|
-let z : Map[Int, Int] = Map([])
+let z : Map[Int32, Int32] = Map([])
 
 ///|
-let z_counter : Ref[Int] = { val: 1 }
+let z_counter : Ref[Int32] = { val: 1 }
 
 ///|
-let z_dropped : Ref[UInt] = { val: 1 }
+let z_dropped : Ref[UInt32] = { val: 1 }
 
 ///|
-let k : Map[Int, UInt] = Map([])
+let k : Map[Int32, UInt32] = Map([])
 
 ///|
-let k_counter : Ref[Int] = { val: 1 }
+let k_counter : Ref[Int32] = { val: 1 }
 
 ///|
 /// Destructor of the resource.
@@ -49,7 +49,7 @@ pub fn KebabCase::dtor(self : KebabCase) -> Unit {
 }
 
 ///|
-pub fn X::x(a : Int) -> X {
+pub fn X::x(a : Int32) -> X {
   let rep = x_counter.val
   x_counter.val += 1
   x[rep] = a
@@ -57,23 +57,23 @@ pub fn X::x(a : Int) -> X {
 }
 
 ///|
-pub fn X::get_a(self : X) -> Int {
+pub fn X::get_a(self : X) -> Int32 {
   x[self.0]
 }
 
 ///|
-pub fn X::set_a(self : X, a : Int) -> Unit {
+pub fn X::set_a(self : X, a : Int32) -> Unit {
   x[self.0] = a
 }
 
 ///|
-pub fn X::add(self : X, a : Int) -> X {
+pub fn X::add(self : X, a : Int32) -> X {
   x[self.rep()] += a
   self
 }
 
 ///|
-pub fn Z::z(a : Int) -> Z {
+pub fn Z::z(a : Int32) -> Z {
   let rep = z_counter.val
   z_counter.val += 1
   z[rep] = a
@@ -81,12 +81,12 @@ pub fn Z::z(a : Int) -> Z {
 }
 
 ///|
-pub fn Z::get_a(self : Z) -> Int {
+pub fn Z::get_a(self : Z) -> Int32 {
   z[self.0]
 }
 
 ///|
-pub fn Z::num_dropped() -> UInt {
+pub fn Z::num_dropped() -> UInt32 {
   z_dropped.val
 }
 
@@ -104,7 +104,7 @@ pub fn consume(x : X) -> Unit {
 }
 
 ///|
-pub fn KebabCase::kebab_case(a : UInt) -> KebabCase {
+pub fn KebabCase::kebab_case(a : UInt32) -> KebabCase {
   let rep = k_counter.val
   k_counter.val += 1
   k[rep] = a
@@ -112,12 +112,12 @@ pub fn KebabCase::kebab_case(a : UInt) -> KebabCase {
 }
 
 ///|
-pub fn KebabCase::get_a(self : KebabCase) -> UInt {
+pub fn KebabCase::get_a(self : KebabCase) -> UInt32 {
   k[self.rep()]
 }
 
 ///|
-pub fn KebabCase::take_owned(self : KebabCase) -> UInt {
+pub fn KebabCase::take_owned(self : KebabCase) -> UInt32 {
   defer self.drop()
   k[self.rep()]
 }
