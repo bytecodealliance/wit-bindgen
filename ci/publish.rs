@@ -27,6 +27,7 @@ const CRATES_TO_PUBLISH: &[&str] = &[
     "wit-bindgen-go",
     "wit-bindgen-d",
     "wit-bindgen-zig",
+    "wit-bindgen-teavm-java",
     "wit-bindgen-rust-macro",
     "wit-bindgen-rt",
     "wit-bindgen",

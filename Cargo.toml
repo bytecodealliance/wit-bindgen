@@ -66,6 +66,7 @@ wit-bindgen-go = { path = 'crates/go', version = '0.64.1' }
 wit-bindgen-d = { path = 'crates/d', version = '0.64.1' }
 wit-bindgen-zig = { path = 'crates/zig', version = '0.64.1' }
 wit-bindgen-test = { path = 'crates/test', version = '0.64.1' }
+wit-bindgen-teavm-java = { path = 'crates/teavm-java', version = '0.64.1' }
 
 [workspace.lints.clippy]
 # The default set of lints in Clippy is viewed as "too noisy" right now so
@@ -98,6 +99,7 @@ wit-bindgen-csharp = { workspace = true, features = ['clap'], optional = true }
 wit-bindgen-go = { workspace = true, features = ['clap'], optional = true }
 wit-bindgen-d = { workspace = true, features = ['clap'], optional = true }
 wit-bindgen-zig = { workspace = true, features = ['clap'], optional = true }
+wit-bindgen-teavm-java = { workspace = true, features = ['clap'], optional = true }
 wit-bindgen-test = { workspace = true }
 wit-component = { workspace = true }
 wasm-encoder = { workspace = true }
@@ -114,6 +116,7 @@ default = [
   'moonbit',
   'd',
   'zig',
+  'teavm-java',
   'async'
 ]
 c = ['dep:wit-bindgen-c']
@@ -126,4 +129,5 @@ csharp-mono = ['csharp']
 moonbit = ['dep:wit-bindgen-moonbit']
 d = ['dep:wit-bindgen-d']
 zig = ['dep:wit-bindgen-zig']
+teavm-java = ['dep:wit-bindgen-teavm-java']
 async = []
