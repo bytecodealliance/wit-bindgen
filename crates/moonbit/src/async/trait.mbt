@@ -1,11 +1,11 @@
 ///|
-pub struct Sink[X] {
-  priv write : async (ArrayView[X]) -> Int
-  priv close : async () -> Unit
-  priv is_open : () -> Bool
-  priv has_cleanup : () -> Bool
-  priv cleanup : ((X) -> Unit)?
-  priv write_window_size : Int
+struct Sink[X] {
+  write : async (ArrayView[X]) -> Int
+  close : async () -> Unit
+  is_open : () -> Bool
+  has_cleanup : () -> Bool
+  cleanup : ((X) -> Unit)?
+  write_window_size : Int
 }
 
 ///|
@@ -547,8 +547,8 @@ priv enum FutureState[X] {
 }
 
 ///|
-pub struct Future[X] {
-  priv inner : FutureState[X]
+struct Future[X] {
+  inner : FutureState[X]
 }
 
 ///|
@@ -706,8 +706,8 @@ priv enum StreamState[X] {
 }
 
 ///|
-pub struct Stream[X] {
-  priv inner : StreamState[X]
+struct Stream[X] {
+  inner : StreamState[X]
 }
 
 ///|

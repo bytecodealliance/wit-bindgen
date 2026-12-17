@@ -35,7 +35,15 @@ pub(crate) struct PkgResolver {
 impl PkgResolver {
     pub(crate) fn qualify_package(&mut self, this: &str, name: &str) -> String {
         if name != this {
-            let imports = self.package_import.entry(this.to_string()).or_default();
+            let imports = self
+                .package_import
+                .entry(this.to_string())
+                .or_insert_with(|| {
+                    // Black-box tests implicitly import the package under its own name.
+                    let mut imports = Imports::default();
+                    imports.ns.tmp(this.rsplit('.').next().unwrap());
+                    imports
+                });
             if let Some(alias) = imports.packages.get(name) {
                 format!("@{alias}.")
             } else {
@@ -422,6 +430,10 @@ mod tests {
         assert_eq!(
             packages.package_import["world.http-proxy"].packages[&interface],
             "leaf-interface"
+        );
+        assert_eq!(
+            packages.qualify_package("gen.world.http-proxy", "world.http-proxy"),
+            "@http-proxy0."
         );
     }
 }

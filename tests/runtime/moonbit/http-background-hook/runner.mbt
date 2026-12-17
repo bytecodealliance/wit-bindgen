@@ -8,7 +8,7 @@
 //@   "example/background-hook/interface/wasi/http/types" @types,
 //@ }
 //@
-//@ warnings = "-44"
+//@ warnings = "-invalid_inline_wasm"
 //@
 //@ supported_targets = "wasm"
 //@ '''

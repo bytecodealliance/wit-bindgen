@@ -103,7 +103,7 @@ pub fn write_utf8_char(buf : Buffer, value : Char) -> Unit {
 pub fn encode_to_utf8(
   src : String,
 ) -> Bytes{ 
-  let buf = Buffer(size_hint=src.length() * 4)
+  let buf = Buffer(capacity=src.length() * 4)
   for c in src {
     write_utf8_char(buf, c);
   }

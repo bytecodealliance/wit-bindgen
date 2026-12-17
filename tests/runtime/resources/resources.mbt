@@ -5,7 +5,7 @@
 //@   "test/resources/interface/imports",
 //@ }
 //@
-//@ warnings = "-44"
+//@ warnings = "-invalid_inline_wasm"
 //@ '''
 
 ///|
