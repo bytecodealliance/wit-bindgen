@@ -47,9 +47,16 @@ pub struct Opts {
     /// Bind async imports with the async lowering: the Lean function starts
     /// the call and returns a `Subtask`, whose result is retrieved once the
     /// call has returned. Imports listed with `--sync` are still bound
-    /// blocking. Async exports are always lifted synchronously.
+    /// blocking.
     #[cfg_attr(feature = "clap", arg(long))]
     pub async_imports: bool,
+
+    /// Bind async exports with the async lift: the Lean implementation is a
+    /// step of a task, which hands its result over with the function it is
+    /// given and chooses how to continue with `Next`. Exports listed with
+    /// `--sync` are still bound blocking.
+    #[cfg_attr(feature = "clap", arg(long))]
+    pub async_exports: bool,
 
     #[cfg_attr(feature = "clap", clap(flatten))]
     pub c: wit_bindgen_c::Opts,
@@ -65,9 +72,10 @@ impl Opts {
         opts.c.no_sig_flattening = true;
         // Lean code is not suspendable, so async functions are lifted and
         // lowered synchronously: an async import blocks until it returns and
-        // an async export runs to completion. Imports are only lowered async
-        // on request, and exports are made sync once the world is known.
-        if !opts.async_imports {
+        // an async export runs to completion. Either direction is only bound
+        // async on request, and a single one is made sync once the world is
+        // known.
+        if !opts.async_imports && !opts.async_exports {
             opts.c.async_.push("all");
         }
         Box::new(Lean {
@@ -118,8 +126,9 @@ pub(crate) struct FuncRef<'a> {
     pub key: Option<&'a WorldKey>,
     pub iface: Option<InterfaceId>,
     pub func: &'a Function,
-    /// Whether this is an import bound with the async lowering.
-    pub async_lowered: bool,
+    /// Whether this is bound with the async ABI: an import lowered async or
+    /// an export lifted async.
+    pub is_async: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -202,8 +211,7 @@ impl<'a> Ctx<'a> {
                         key: None,
                         iface: None,
                         func,
-                        async_lowered: in_import
-                            && self.c.is_async_import(self.resolve, None, func),
+                        is_async: self.c.is_async(self.resolve, None, func, in_import),
                     }),
                     WorldItem::Interface { id, .. } => {
                         for (_, func) in self.resolve.interfaces[*id].functions.iter() {
@@ -212,8 +220,7 @@ impl<'a> Ctx<'a> {
                                 key: Some(key),
                                 iface: Some(*id),
                                 func,
-                                async_lowered: in_import
-                                    && self.c.is_async_import(self.resolve, Some(key), func),
+                                is_async: self.c.is_async(self.resolve, Some(key), func, in_import),
                             });
                         }
                     }
@@ -226,7 +233,12 @@ impl<'a> Ctx<'a> {
 
     /// Whether the world has imports bound with the async lowering.
     pub fn has_async_imports(&self) -> bool {
-        self.funcs().iter().any(|f| f.async_lowered)
+        self.funcs().iter().any(|f| f.in_import && f.is_async)
+    }
+
+    /// Whether the world has exports bound with the async lift.
+    pub fn has_async_exports(&self) -> bool {
+        self.funcs().iter().any(|f| !f.in_import && f.is_async)
     }
 
     /// Name of the C function for `f`, as chosen by the C generator.
@@ -287,20 +299,26 @@ impl WorldGenerator for Lean {
         if self.opts.c.string_encoding != StringEncoding::UTF8 {
             bail!("the Lean generator only supports UTF-8 strings");
         }
-        if self.opts.async_imports {
-            let name = |key: Option<&WorldKey>, func: &Function| match key {
-                Some(key) => format!("{}#{}", resolve.name_world_key(key), func.name),
-                None => func.name.clone(),
+        if self.opts.async_imports != self.opts.async_exports {
+            let world_ref = &resolve.worlds[world];
+            // The direction not bound async is made sync function by function.
+            let (items, direction) = if self.opts.async_imports {
+                (&world_ref.exports, "export")
+            } else {
+                (&world_ref.imports, "import")
             };
-            for (key, item) in resolve.worlds[world].exports.iter() {
+            for (key, item) in items.iter() {
                 match item {
                     WorldItem::Function(func) => {
-                        self.c.push_sync(&format!("export:{}", name(None, func)))
+                        self.c.push_sync(&format!("{direction}:{}", func.name))
                     }
                     WorldItem::Interface { id, .. } => {
                         for func in resolve.interfaces[*id].functions.values() {
-                            self.c
-                                .push_sync(&format!("export:{}", name(Some(key), func)));
+                            self.c.push_sync(&format!(
+                                "{direction}:{}#{}",
+                                resolve.name_world_key(key),
+                                func.name
+                            ));
                         }
                     }
                     WorldItem::Type { .. } => {}

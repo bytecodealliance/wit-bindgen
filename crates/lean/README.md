@@ -46,11 +46,17 @@ concurrently. A Lean async export therefore cannot be paired with a C runner tha
 pending subtask (`simple-yield`, `simple-pending-import` only have Lean runners).
 
 With `--async-imports` async imports are instead lowered async (except those listed with
-`--sync`): the Lean function starts the call and returns a `Subtask α`, while exports remain
-sync-lifted. `Subtask.state`, `handle`, `update`, `cancel`, `result` and `drop` mirror the
+`--sync`): the Lean function starts the call and returns a `Subtask α`. `Subtask.state`, `handle`, `update`, `cancel`, `result` and `drop` mirror the
 component-model subtask intrinsics. Join `Subtask.handle` to a `WaitableSet` to wait for
 `WaitEvent.subtask`, record its `code` with `Subtask.update`, and once the state is `returned`
 read the value with `Subtask.result` (once). A subtask must be dropped after it has finished.
+
+With `--async-exports` async exports are lifted async (except those listed with `--sync`), as
+callback-style tasks. The implementation has type `args → (ret : R → BaseIO Unit) → BaseIO Next`:
+it starts the task, hands the result over by calling `ret` (at any step), and returns how the
+task continues: `Next.exit`, `Next.yieldTo k` or `Next.waitOn set k`, where the continuation
+`k : WaitEvent → BaseIO Next` receives the event. `--async-imports` and `--async-exports` can be
+combined; the direction that is not selected stays sync.
 
 Imported resources are a `structure` wrapping the handle; constructors, methods
 and static functions are `@[extern]` declarations in its namespace (`Foo.new`,
@@ -76,8 +82,7 @@ status count is always 0 and a reader dropped after a full read makes the write 
 `dropped`. Wasmtime traps on same-component bool/char payloads and on dropping a future
 writer that never wrote, so those are tested across components.
 
-Not yet supported (the generator reports an error): fixed-length lists, error-context,
-and concurrent (callback-style) exports.
+Not yet supported (the generator reports an error): fixed-length lists and error-context.
 
 Building a wasm component additionally needs a wasm build of the Lean runtime,
 which no official toolchain provides yet. A spike showed that Lean 4.36's
@@ -92,6 +97,6 @@ flavorful, lists, many-arguments, map, numbers, records, resource-borrow, string
 has a Lean implementation (`test.lean`) and a Lean runner (`runner.lean`), and passes in all four
 runner/test pairings with C under Wasmtime (accessors need Wasmtime 51 or later). Of the async
 tests, `simple-stream`, `simple-stream-payload`, `pending-import`, `cancel-import`,
-`future-cancel-read` and `future-cancel-write` have Lean runners paired with the C tests, and
+`future-cancel-read`, `future-cancel-write` and `ping-pong` (also with a Lean test, for callback exports) have Lean runners paired with the C tests, and
 `async-import-values` pairs Lean with Lean. `tests/native/run.sh` exercises the
 bridge natively against a mock implementation of the imports.

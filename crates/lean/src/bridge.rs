@@ -937,10 +937,115 @@ lean_object *{sym}(uint32_t h) {{
         Ok(())
     }
 
+    /// An export lifted async. The first call and the callback both hand the
+    /// `Next` returned by Lean over to `wl_next`, which keeps the continuation
+    /// in the context of the task.
+    fn async_export(
+        &mut self,
+        f: &FuncRef,
+        sig: &CSig,
+        decls: &mut String,
+        funcs: &mut String,
+    ) -> Result<()> {
+        let imp = false;
+        let resolve = self.resolve();
+        let c_name = self.ctx.c_func_name(f);
+        let symbol = export_symbol(&c_name);
+        let snake = heck_snake(self.ctx.c.world_name());
+        let mut lean_params = sig
+            .params
+            .iter()
+            .map(|(ty, _, _)| repr_of(resolve, ty).c_type())
+            .collect::<Vec<_>>();
+        lean_params.push("lean_object*");
+        writeln!(
+            decls,
+            "extern lean_object *{symbol}({});",
+            lean_params.join(", ")
+        )?;
+
+        let mut c_params = Vec::new();
+        for (i, (_, cty, by_ptr)) in sig.params.iter().enumerate() {
+            c_params.push(if *by_ptr {
+                format!("{cty} *a{i}")
+            } else {
+                format!("{cty} a{i}")
+            });
+        }
+        let c_params = if c_params.is_empty() {
+            "void".to_string()
+        } else {
+            c_params.join(", ")
+        };
+
+        // The closure handed to Lean to return the result.
+        let mut ret = String::new();
+        match &f.func.result {
+            Some(ty) => {
+                let cty = self.ctype(imp, ty)?;
+                writeln!(ret, "    {cty} r;")?;
+                writeln!(ret, "    {}", self.from_lean_boxed(imp, ty, "v", "r")?)?;
+                if repr_of(resolve, ty) == Repr::Obj {
+                    writeln!(ret, "    lean_dec(v);")?;
+                }
+                writeln!(ret, "    {c_name}_return(r);")?;
+            }
+            None => {
+                writeln!(ret, "    lean_dec(v);")?;
+                writeln!(ret, "    {c_name}_return();")?;
+            }
+        }
+        writeln!(funcs, "\n// Export `{}`", f.func.name)?;
+        writeln!(
+            funcs,
+            "static lean_object *wl_ret_{c_name}(lean_object *v, lean_object *world) {{\n    (void) world;\n{ret}    return lean_box(0);\n}}"
+        )?;
+
+        let mut body = String::new();
+        writeln!(body, "    wl_init();")?;
+        let mut lean_args = Vec::new();
+        for (i, (ty, _, by_ptr)) in sig.params.iter().enumerate() {
+            let lv = if *by_ptr {
+                format!("(*a{i})")
+            } else {
+                format!("a{i}")
+            };
+            writeln!(
+                body,
+                "    {} l{i} = {};",
+                repr_of(resolve, ty).c_type(),
+                self.to_lean(imp, ty, &lv)?
+            )?;
+            lean_args.push(format!("l{i}"));
+        }
+        for (i, (ty, _, by_ptr)) in sig.params.iter().enumerate() {
+            if *by_ptr {
+                writeln!(body, "    {}", self.free(imp, ty, &format!("a{i}"))?)?;
+            }
+        }
+        lean_args.push(format!(
+            "lean_alloc_closure((void *) wl_ret_{c_name}, 2, 0)"
+        ));
+        writeln!(
+            body,
+            "    return wl_next({symbol}({}));",
+            lean_args.join(", ")
+        )?;
+        writeln!(
+            funcs,
+            "{snake}_callback_code_t {c_name}({c_params}) {{\n{body}}}"
+        )?;
+        writeln!(
+            funcs,
+            "{snake}_callback_code_t {c_name}_callback({snake}_event_t *event) {{\n    return wl_resume(event);\n}}"
+        )?;
+        Ok(())
+    }
+
     fn func(&mut self, f: &FuncRef, decls: &mut String, funcs: &mut String) -> Result<()> {
         let imp = f.in_import;
         set_export_side(!imp && f.iface.is_some());
-        if f.async_lowered {
+        if f.is_async && imp {
             return self.async_import(f, funcs);
         }
         let sig = self.c_signature(f)?;
@@ -1018,6 +1123,9 @@ lean_object *{sym}(uint32_t h) {{
             writeln!(funcs, "{lean_ret} {symbol}({params}) {{\n{body}}}")?;
         } else {
             let symbol = export_symbol(&c_name);
+            if f.is_async {
+                return self.async_export(f, &sig, decls, funcs);
+            }
             let lean_args = if lean_params.is_empty() {
                 "void".to_string()
             } else {

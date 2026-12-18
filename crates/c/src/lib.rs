@@ -218,14 +218,18 @@ impl C {
         self.opts.async_.push(directive);
     }
 
-    /// Whether the import `func` is bound with the async lowering.
-    pub fn is_async_import(
+    /// Whether `func` is bound with the async ABI.
+    pub fn is_async(
         &self,
         resolve: &Resolve,
         key: Option<&WorldKey>,
         func: &Function,
+        is_import: bool,
     ) -> bool {
-        self.opts.async_.clone().is_async(resolve, key, func, true)
+        self.opts
+            .async_
+            .clone()
+            .is_async(resolve, key, func, is_import)
     }
 
     /// The name of the world as used to prefix generated C identifiers.

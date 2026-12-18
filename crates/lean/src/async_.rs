@@ -66,7 +66,7 @@ fn kind_name(h: &Helper) -> &'static str {
 /// The Lean declarations of the types of futures and streams, or nothing if
 /// the world does not use any.
 pub fn lean_prelude(ctx: &Ctx) -> Result<String> {
-    if helpers(ctx)?.is_empty() && !ctx.has_async_imports() {
+    if helpers(ctx)?.is_empty() && !ctx.has_async_imports() && !ctx.has_async_exports() {
         return Ok(String::new());
     }
     Ok(format!(
@@ -252,6 +252,29 @@ def leave (waitable : UInt32) : BaseIO Unit := join ⟨0⟩ waitable
 @[extern "lean_wit_waitable_set_drop"] opaque drop (set : WaitableSet) : BaseIO Unit
 end WaitableSet
 
+opaque ContPointed : NonemptyType
+/-- The rest of a task: what to do with the next event. Make one with `Next.yieldTo` or
+    `Next.waitOn`. -/
+def Cont : Type := ContPointed.type
+instance : Nonempty Cont := ContPointed.property
+
+/-- How an exported async function continues after a step. -/
+inductive Next where
+  /-- The task is finished. -/
+  | exit
+  /-- Lets other tasks run, then continues with a `WaitEvent.none` event. -/
+  | yield (k : Cont)
+  /-- Waits for an event of the set, then continues with it. -/
+  | wait (set : WaitableSet) (k : Cont)
+
+unsafe def Cont.ofFnImpl (f : WaitEvent → BaseIO Next) : Cont := unsafeCast f
+@[implemented_by Cont.ofFnImpl] opaque Cont.ofFn (f : WaitEvent → BaseIO Next) : Cont
+
+namespace Next
+def yieldTo (k : WaitEvent → BaseIO Next) : Next := .yield (Cont.ofFn k)
+def waitOn (set : WaitableSet) (k : WaitEvent → BaseIO Next) : Next := .wait set (Cont.ofFn k)
+end Next
+
 /-- The state of a `Subtask`. -/
 inductive SubtaskState where
   | starting
@@ -373,7 +396,8 @@ pub fn bridge(b: &mut Bridge) -> Result<String> {
     let ctx = b.ctx;
     let helpers = helpers(ctx)?;
     let subtasks = ctx.has_async_imports();
-    if helpers.is_empty() && !subtasks {
+    let tasks = ctx.has_async_exports();
+    if helpers.is_empty() && !subtasks && !tasks {
         return Ok(String::new());
     }
     let snake = {
@@ -478,6 +502,34 @@ lean_object *lean_wit_waitable_set_poll(uint32_t set) {{
 }}
 "#
     )?;
+    if tasks {
+        write!(
+            out,
+            r#"
+// Tasks: calls of async exports. The continuation is kept in the context of the task. Closures
+// of `BaseIO` take the world as an additional argument.
+static uint32_t wl_next(lean_object *next) {{
+    if (lean_is_scalar(next)) return 0;
+    lean_object *k = lean_ctor_get(next, 0);
+    lean_inc(k);
+    uint32_t code = 1;
+    if (lean_obj_tag(next) == 2) {{
+        uint32_t set = lean_ctor_get_uint32(next, sizeof(void *));
+        code = 2 | (set << 4);
+    }}
+    lean_dec(next);
+    {snake}_context_set_0(k);
+    return code;
+}}
+
+static uint32_t wl_resume({snake}_event_t *e) {{
+    lean_object *k = {snake}_context_get_0();
+    {snake}_context_set_0(NULL);
+    return wl_next(lean_apply_2(k, wl_event(e), lean_box(0)));
+}}
+"#
+        )?;
+    }
     if subtasks {
         write!(
             out,
