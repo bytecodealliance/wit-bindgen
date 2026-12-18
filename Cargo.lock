@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-lean"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
