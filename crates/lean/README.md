@@ -53,9 +53,10 @@ destructors. Exported resources are represented by `Foo.Rep := Dynamic` (see
 representation is released when the last handle is dropped by the host.
 Records and variants that hold a handle of an exported resource compare by
 identity (`BEq Dynamic`). Borrowed handles of exported resources are accepted as
-parameters of exports. A resource that is both imported and exported by the same
-world is not yet supported, and so a borrow of an exported resource cannot be
-passed to an import.
+parameters of exports, but cannot be passed to imports. A resource that is both imported
+and exported by the same world has both a handle (`Foo`, used by imports and by world-level
+functions) and a representation (`Export.Foo.Rep`, used by exports of its interface); records
+and variants holding such a handle are not supported.
 
 Futures and streams have a low-level, blocking API mirroring the component-model
 intrinsics: `Future.new`/`Stream.new`, `FutureReader.read`, `FutureWriter.write`,

@@ -85,6 +85,24 @@ pub(crate) struct Ctx<'a> {
 }
 
 /// A function of the world, along with where it lives.
+/// The resources defined by the interfaces among `items`.
+fn resources<'a>(
+    resolve: &Resolve,
+    items: impl Iterator<Item = &'a WorldItem>,
+) -> std::collections::HashSet<TypeId> {
+    let mut found = std::collections::HashSet::new();
+    for item in items {
+        if let WorldItem::Interface { id, .. } = item {
+            for ty in resolve.interfaces[*id].types.values() {
+                if matches!(resolve.types[*ty].kind, TypeDefKind::Resource) {
+                    found.insert(*ty);
+                }
+            }
+        }
+    }
+    found
+}
+
 pub(crate) struct FuncRef<'a> {
     pub in_import: bool,
     pub key: Option<&'a WorldKey>,
@@ -144,17 +162,11 @@ impl<'a> Ctx<'a> {
             ifaces.insert(*id, ns);
         }
 
-        let mut exported = std::collections::HashSet::new();
-        for (_, item) in resolve.worlds[world].exports.iter() {
-            if let WorldItem::Interface { id, .. } = item {
-                for (_, ty) in resolve.interfaces[*id].types.iter() {
-                    if matches!(resolve.types[*ty].kind, TypeDefKind::Resource) {
-                        exported.insert(*ty);
-                    }
-                }
-            }
-        }
-        repr::set_exported_resources(exported);
+        let exported = resources(resolve, resolve.worlds[world].exports.values());
+        let imported = resources(resolve, resolve.worlds[world].imports.values());
+        let both = exported.intersection(&imported).copied().collect();
+        repr::set_exported_resources(exported, both);
+        repr::set_export_side(false);
 
         Ctx {
             resolve,

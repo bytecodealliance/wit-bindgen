@@ -224,32 +224,47 @@ fn emit_type(ctx: &Ctx, out: &mut String, id: TypeId) -> Result<()> {
     }
     match &def.kind {
         TypeDefKind::Resource => {
-            doc_comment(out, &def.docs, "");
-            if is_exported_resource(id) {
-                writeln!(
-                    out,
-                    "/-- Representation of the exported resource, chosen by the implementation.\n    Wrap a value with `Dynamic.mk` and recover it with `Dynamic.get?`. -/"
-                )?;
-                writeln!(out, "abbrev {path}.Rep := Dynamic\n")?;
+            // A resource that is both imported and exported has both a handle
+            // and a representation.
+            let sides: &[bool] = if is_both_resource(id) {
+                &[false, true]
+            } else if is_exported_resource(id) {
+                &[true]
             } else {
-                writeln!(out, "structure {path} where")?;
-                writeln!(out, "  handle : UInt32")?;
-                writeln!(out, "  deriving Inhabited, BEq, Repr\n")?;
-                let prefix = ctx
-                    .c
-                    .resource_info(id)
-                    .map(|i| i.prefix.clone())
-                    .unwrap_or_default();
-                writeln!(
-                    out,
-                    "/-- Drops the handle. Handles are not dropped automatically. -/"
-                )?;
-                writeln!(
-                    out,
-                    "@[extern \"{}\"]\nopaque {path}.drop (self : {path}) : BaseIO Unit\n",
-                    crate::bridge::drop_symbol(&prefix)
-                )?;
+                &[false]
+            };
+            for &export in sides {
+                set_export_side(export);
+                let path = type_path(ctx, id);
+                doc_comment(out, &def.docs, "");
+                if export {
+                    writeln!(
+                        out,
+                        "/-- Representation of the exported resource, chosen by the implementation.\n    Wrap a value with `Dynamic.mk` and recover it with `Dynamic.get?`. -/"
+                    )?;
+                    writeln!(out, "abbrev {path}.Rep := Dynamic\n")?;
+                } else {
+                    writeln!(out, "structure {path} where")?;
+                    writeln!(out, "  handle : UInt32")?;
+                    writeln!(out, "  deriving Inhabited, BEq, Repr\n")?;
+                    let prefix = ctx
+                        .c
+                        .resource_info_in(true, id)
+                        .or_else(|| ctx.c.resource_info(id))
+                        .map(|i| i.prefix.clone())
+                        .unwrap_or_default();
+                    writeln!(
+                        out,
+                        "/-- Drops the handle. Handles are not dropped automatically. -/"
+                    )?;
+                    writeln!(
+                        out,
+                        "@[extern \"{}\"]\nopaque {path}.drop (self : {path}) : BaseIO Unit\n",
+                        crate::bridge::drop_symbol(&prefix)
+                    )?;
+                }
             }
+            set_export_side(false);
         }
         TypeDefKind::Record(r) => {
             doc_comment(out, &def.docs, "");
@@ -412,6 +427,7 @@ fn decl_path(ctx: &Ctx, f: &FuncRef) -> (String, String) {
 }
 
 fn emit_func(ctx: &Ctx, out: &mut String, f: &FuncRef) -> Result<()> {
+    set_export_side(!f.in_import && f.iface.is_some());
     let (params, ret) = signature(ctx, f.func)?;
     let (ns, name) = decl_path(ctx, f);
     let c_name = ctx.c_func_name(f);

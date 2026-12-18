@@ -49,7 +49,7 @@ pub struct C {
     export_type_names: HashMap<TypeId, String>,
     resources: HashMap<TypeId, ResourceInfo>,
     /// Like `resources`, but not trimmed by `remove_types_redefined_by_exports`.
-    all_resources: HashMap<TypeId, ResourceInfo>,
+    all_resources: HashMap<(TypeId, bool), ResourceInfo>,
     futures: IndexSet<TypeId>,
     /// Prefix of the helper functions (`<prefix>_new`, `<prefix>_read`, ...)
     /// generated for each future or stream type.
@@ -219,7 +219,15 @@ impl C {
 
     /// Information about the (dealiased) resource `id`.
     pub fn resource_info(&self, id: TypeId) -> Option<&ResourceInfo> {
-        self.all_resources.get(&id)
+        self.all_resources
+            .get(&(id, false))
+            .or_else(|| self.all_resources.get(&(id, true)))
+    }
+
+    /// Like `resource_info`, for the import (`in_import`) or the export of a
+    /// resource that is both imported and exported.
+    pub fn resource_info_in(&self, in_import: bool, id: TypeId) -> Option<&ResourceInfo> {
+        self.all_resources.get(&(id, in_import))
     }
 
     /// Interfaces renamed with `--rename`.
@@ -1658,7 +1666,9 @@ void __wasm_export_{ns}_{snake}_dtor({ns}_{snake}_t* arg) {{
             prefix: format!("{ns}_{snake}"),
             rep: self.r#gen.type_names.get(&id).cloned().unwrap_or_default(),
         };
-        self.r#gen.all_resources.insert(id, info.clone());
+        self.r#gen
+            .all_resources
+            .insert((id, self.in_import), info.clone());
         self.r#gen.resources.insert(id, info);
     }
 

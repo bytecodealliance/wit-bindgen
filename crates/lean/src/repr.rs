@@ -6,7 +6,7 @@
 //! else is a heap-allocated `lean_object*`. The Lean and C bridge layers both
 //! derive their code from the rules in this module so they agree.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use wit_bindgen_core::wit_parser::*;
 
@@ -14,14 +14,33 @@ thread_local! {
     /// Resources defined by exported interfaces; their handles are
     /// represented by a Lean object rather than a handle number.
     static EXPORTED_RESOURCES: RefCell<HashSet<TypeId>> = RefCell::new(HashSet::new());
+    /// Exported resources that are also imported.
+    static BOTH_RESOURCES: RefCell<HashSet<TypeId>> = RefCell::new(HashSet::new());
+    /// Whether the code being generated is for an export.
+    static EXPORT_SIDE: Cell<bool> = const { Cell::new(false) };
 }
 
-pub fn set_exported_resources(resources: HashSet<TypeId>) {
+pub fn set_exported_resources(resources: HashSet<TypeId>, both: HashSet<TypeId>) {
     EXPORTED_RESOURCES.with(|r| *r.borrow_mut() = resources);
+    BOTH_RESOURCES.with(|r| *r.borrow_mut() = both);
 }
 
+/// Sets whether the code generated next is for exports or imports, which tells
+/// the two sides of a resource that is both imported and exported apart.
+pub fn set_export_side(export: bool) {
+    EXPORT_SIDE.with(|s| s.set(export));
+}
+
+/// Whether `resource` is a resource of the world that is both imported and exported.
+pub fn is_both_resource(resource: TypeId) -> bool {
+    BOTH_RESOURCES.with(|r| r.borrow().contains(&resource))
+}
+
+/// Whether `resource` is represented by a Lean object, which is the case for
+/// exported resources, on the export side if it is also imported.
 pub fn is_exported_resource(resource: TypeId) -> bool {
     EXPORTED_RESOURCES.with(|r| r.borrow().contains(&resource))
+        && (!is_both_resource(resource) || EXPORT_SIDE.with(|s| s.get()))
 }
 
 /// Follows aliases to the type definition of a resource.
