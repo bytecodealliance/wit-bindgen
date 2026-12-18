@@ -2,6 +2,14 @@
 package my:test;
 
 interface i {
+  record entry {
+    name: string,
+    values: list<u32>,
+  }
+
+  take-string: func(x: stream<string>);
+  take-entry: func(x: stream<entry>);
+  future-option: func(x: future<option<string>>);
   take-unit: func(x: stream);
   take-u8: func(x: stream<u8>);
   take-s16: func(x: stream<s16>);

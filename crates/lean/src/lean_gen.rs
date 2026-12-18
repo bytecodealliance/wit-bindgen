@@ -51,7 +51,7 @@ pub fn generate(ctx: &Ctx) -> Result<String> {
         "private structure WitNoResource\nderiving instance TypeName for WitNoResource\ninstance (priority := low) : Inhabited Dynamic := ⟨Dynamic.mk WitNoResource.mk⟩\nprivate unsafe def witDynEqImpl (a b : Dynamic) : Bool := ptrAddrUnsafe a == ptrAddrUnsafe b\n@[implemented_by witDynEqImpl] private opaque witDynEq (a b : Dynamic) : Bool\ninstance (priority := low) : BEq Dynamic := ⟨witDynEq⟩\n"
     )?;
 
-    out.push_str(&crate::async_::lean(ctx)?);
+    out.push_str(&crate::async_::lean_prelude(ctx)?);
 
     let mut live = LiveTypes::default();
     live.add_world(resolve, ctx.world);
@@ -61,6 +61,8 @@ pub fn generate(ctx: &Ctx) -> Result<String> {
             emit_type(ctx, &mut out, id)?;
         }
     }
+
+    out.push_str(&crate::async_::lean_ops(ctx)?);
 
     for f in ctx.funcs() {
         emit_func(ctx, &mut out, &f)?;
@@ -155,12 +157,12 @@ fn kind_type(ctx: &Ctx, kind: &TypeDefKind) -> Result<String> {
         }
         TypeDefKind::Resource => bail!("resource type used as a value"),
         TypeDefKind::Future(p) => format!(
-            "{}.FutureReader {}",
+            "({}.FutureReader {})",
             ctx.root,
             crate::async_::payload_type(ctx, p.as_ref())?
         ),
         TypeDefKind::Stream(p) => format!(
-            "{}.StreamReader {}",
+            "({}.StreamReader {})",
             ctx.root,
             crate::async_::payload_type(ctx, p.as_ref())?
         ),

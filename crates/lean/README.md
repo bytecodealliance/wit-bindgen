@@ -60,16 +60,16 @@ passed to an import.
 Futures and streams have a low-level, blocking API mirroring the component-model
 intrinsics: `Future.new`/`Stream.new`, `FutureReader.read`, `FutureWriter.write`,
 `StreamReader.read n`, `StreamWriter.write xs`, `cancel`, `drop`, plus `WaitableSet`
-(`new/join/leave/wait/poll/drop`) and `WaitEvent`/`WaitableStatus`. Only payloads that are
-none or primitive (bool, integers, floats, char) are supported; others make the generator
-report "not supported by the Lean generator". Read/write buffers must be kept alive until
-the operation finishes and then freed with `ReadBuf.release`/`WriteBuf.release`. A future's
+(`new/join/leave/wait/poll/drop`) and `WaitEvent`/`WaitableStatus`. Payloads can be any type
+the generator supports (strings, lists, records, options, ...) or none. Items are converted
+like function parameters, and `ReadBuf.take` can be called once for payloads that own memory.
+Read/write buffers must be kept alive until the operation finishes and then freed with `ReadBuf.release`/`WriteBuf.release`. A future's
 status count is always 0 and a reader dropped after a full read makes the write report
 `dropped`. Wasmtime traps on same-component bool/char payloads and on dropping a future
 writer that never wrote, so those are tested across components.
 
 Not yet supported (the generator reports an error): fixed-length lists, error-context,
-non-primitive future/stream payloads, and async-lowered imports or concurrent exports.
+and async-lowered imports or concurrent exports.
 
 Building a wasm component additionally needs a wasm build of the Lean runtime,
 which no official toolchain provides yet. A spike showed that Lean 4.36's

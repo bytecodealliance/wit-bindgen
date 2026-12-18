@@ -129,7 +129,40 @@ def crossFuture : IO Unit := do
   set.drop
   buf.release
 
+/-- Writes `xs` to a stream that `f` reads, for payloads that only cross components. -/
+def crossValues [StreamOps α] [BufOps α] (name : String) (xs : Array α)
+    (f : StreamReader α → BaseIO Unit) : IO Unit := do
+  let (r, w) ← (Stream.new : BaseIO (StreamReader α × StreamWriter α))
+  let (st, buf) ← w.write xs
+  check s!"{name}: write blocks" st.isBlocked
+  f r
+  let set ← WaitableSet.new
+  set.join w.handle
+  let ev ← set.wait
+  check s!"{name}: written" (ev.status.state == .dropped && ev.status.count == xs.size.toUInt32)
+  WaitableSet.leave w.handle
+  w.drop
+  set.drop
+  buf.release
+
+def crossOption : IO Unit := do
+  let (r, w) ← (Future.new : BaseIO (FutureReader (Option String) × FutureWriter (Option String)))
+  let (st, buf) ← w.write (some "present")
+  check "option: write blocks" st.isBlocked
+  I.futureOption r
+  let set ← WaitableSet.new
+  set.join w.handle
+  let ev ← set.wait
+  check "option: write completes" (ev.status.state == .completed)
+  WaitableSet.leave w.handle
+  w.drop
+  set.drop
+  buf.release
+
 def body : IO Unit := do
+  crossValues "string" #["a", "", "héllo λ"] I.takeString
+  crossValues "entry" #[{ name := "one", values := #[1, 2] }, { name := "", values := #[] }] I.takeEntry
+  crossOption
   handOffStream I.takeUnit
   handOffStream I.takeU8
   handOffStream I.takeS16
