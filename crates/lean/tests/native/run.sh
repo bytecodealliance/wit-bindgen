@@ -15,6 +15,7 @@ cd "$work"
 cp "$here"/{Main.lean,mock.c,t.wit} .
 
 $bindgen lean t.wit --out-dir out >/dev/null
+lean -DwarningAsError=true out/w.abi.lean
 mkdir r && cp out/W.lean r/
 (cd r && LEAN_PATH=$prefix/lib/lean lean -o W.olean -c W.c W.lean)
 LEAN_PATH=$prefix/lib/lean:r lean -c Main.c Main.lean

@@ -2,12 +2,13 @@
 
 Lean 4 guest bindings generator for WIT. Lean compiles to C, so this crate
 runs the `wit-bindgen-c` generator unchanged for the canonical ABI work and
-adds two files:
+adds three files:
 
 * `<World>.lean`: Lean types, `@[extern]` declarations for imports and
   `Export.*` signatures for exports.
 * `<world>_lean.c`: a C bridge converting between the C structures and Lean
   objects.
+* `<world>.abi.lean`: standalone Lean proofs for the bridge's constructor plans.
 
 ```sh
 wit-bindgen lean --world my-world --init-module Main wit/
@@ -36,6 +37,109 @@ comment of each `Export.*` signature:
 
 Functions are `BaseIO`. Requires Lean 4.36 or newer (the bridge relies on the
 erased world token of `BaseIO` in the C ABI).
+
+## ABI verification
+
+The private [`abi` module](src/abi.rs) owns scalar boxing operations, constructor
+access plans and sequence storage plans. The bridge emits C allocation/access
+operations from these plans and includes the same plans in `<world>.abi.lean`,
+together with the self-contained
+[proof model](src/abi/Model.lean). Check each generated certificate with:
+
+```sh
+lean -DwarningAsError=true my_world.abi.lean
+```
+
+The Lean kernel checks:
+
+* Abstract scalar boxing/unboxing round trips and that immediate tags fit on
+  32- and 64-bit targets.
+* The primitive representation table: every WIT primitive uses a Lean/C scalar of
+  the same width. Signed integers round-trip through their two's-complement bits
+  (all in-range values, sign included), `bool` lowers canonically to 0/1, and
+  `char` lifting is total exactly on Unicode scalar values.
+* Flags: each emitted plan's Lean and C integers hold every flag bit, and packing
+  then lifting preserves each bit.
+* Enum and variant tags: the Lean width follows the compiler's rule (`uint8_t`
+  below 256 cases, then `uint16_t`, then `uint32_t`; one case is boxed), every
+  case fits the C discriminant, and payload constructors stay within Lean's
+  maximum constructor tag (243).
+* Each emitted constructor plan's field permutation and inverse, accessor widths,
+  object slots, stable width-descending scalar order, relative alignment,
+  non-overlap and bounds.
+* Executable reads/writes in a byte-addressed memory model with separate opaque
+  object slots: loading after executing a valid constructor plan preserves every
+  field's byte payload or object reference, including source-field reordering.
+  Disjoint accesses cannot interfere. Physical offsets (object slots followed by
+  the scalar area) are disjoint and lie inside the size passed to
+  `lean_alloc_ctor`, and scalar areas stay within Lean's 1023-byte limit.
+* Sequence storage selection (`ByteArray` versus boxed `Array`), indexed access
+  bounds and read-after-write preservation for arbitrary lengths, including zero.
+  Fixed-length lists use their declared length. Map entries use certified
+  two-object constructor plans for key and value.
+* Compositional value-codec laws for lists, fixed-length vectors, pairs, options,
+  sums/results and ordered map entries. These combinators can nest records,
+  lists and maps arbitrarily, provided each child codec satisfies its contract.
+  Sequence conversion preserves length, element order and index values. Map
+  conversion preserves the key sequence, so distinct keys stay distinct.
+
+These are **not end-to-end proofs of the emitted C**. The C emitter, WIT-to-Lean
+representation selection, Lean compiler/runtime and C compiler remain trusted.
+The model does not prove actual C heap accesses, machine-size arithmetic,
+allocation, reference counting, ownership of strings/lists/resources, string
+transcoding or async protocols. Typed scalar serialization into bytes and the
+runtime accessor/bulk-copy implementations are trusted. Object references are
+opaque in the memory model; nested value correctness is expressed through child
+codec contracts, not a proof that the emitted converter call graph or constructor
+tag dispatch implements those compositions. The case-to-constructor-tag mapping is
+the identity because constructors are declared in WIT order; this is trusted.
+Maps are modeled as ordered entries; key uniqueness is preserved, not checked.
+Also trusted: host `char` values are Unicode scalar values (the canonical ABI
+guarantees this), Lean `Bool` values are 0 or 1 at runtime, and C signed/unsigned
+casts are two's complement. Float payloads are modeled as
+bits; this does not assert preservation of NaN payloads through Lean evaluation
+or the canonical ABI.
+
+The test harness automatically checks certificates with warnings treated as
+errors (so `sorry` is rejected). The certificate tests also deliberately corrupt
+offsets, inverse permutations, scalar accessor widths, sequence storage, a
+primitive representation, an enum width, a payload constructor tag and a flags
+width, and require proof rejection:
+
+```sh
+cargo test -p wit-bindgen-lean --test abi -- --include-ignored
+```
+
+Tests for the constructor spill, tag and scalar-size limits run without external
+tools. Certificate tests
+are ignored by default because they require Lean 4.36 or newer; `--include-ignored`
+enables them explicitly. On 64-bit Linux, this also runs a C↔Lean compiler
+conformance probe (requiring `cc`), then corrupts an emitted C load width and
+requires the independent oracle to detect it. On Unix, a prototype test compiles
+the generated Lean bindings with Lean's compiler and requires the bridge to
+compile against Lean's own C prototypes for every import and export. Its
+fixture covers enum, flags and tag width boundaries and every primitive, and it
+checks that the previous `uint8_t` spelling for 256-case enums is rejected. Native C is compiled with `-fPIC`
+to avoid ELF copy relocations for global data imported from Lean's shared runtime.
+The tests use the shared Rust test helpers and retain artifacts under the Cargo
+target directory for debugging.
+[`lean-abi`](../../tests/runtime/lean-abi) independently constructs and inspects
+mixed-layout records, boxed scalars, byte/signed-byte/bool lists, fixed-length
+lists, lists of records, maps containing optional scalar lists and nested lists,
+including empty inner collections, in both languages. The runtime harness
+tests all C/Lean pairings on wasm32, including `wasm32-wasip3` in CI. These tests
+detect compiler/runtime disagreement that semantic round-trip proofs alone
+cannot catch. They are conformance evidence, not memory-safety proofs.
+
+The generator rejects shapes the Lean compiler rejects or the bridge does not
+support: records with more than 255 object fields (Lean uses spill constructors,
+not yet implemented), constructors with more than 1023 bytes of scalar fields,
+and variants with a payload in case 244 or later.
+
+Bugs found by this work: 256-case enums were bridged as `uint8_t`, while Lean
+uses `uint16_t`. Oversized scalar records and late payload cases used to surface
+only as Lean compiler errors and are now rejected by the generator with a clear
+message.
 
 ## Status
 

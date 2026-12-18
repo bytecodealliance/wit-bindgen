@@ -125,6 +125,9 @@ impl LanguageMethods for Lean {
         find_files(verify.bindings_dir, "lean", &mut leans);
         for lean in leans {
             let mut cmd = Command::new("lean");
+            if lean.to_string_lossy().ends_with(".abi.lean") {
+                cmd.arg("-DwarningAsError=true");
+            }
             cmd.env("LEAN_PATH", &lib).arg(&lean);
             runner.run_command(&mut cmd)?;
         }
@@ -201,6 +204,12 @@ fn build_component(runner: &Runner, compile: &Compile<'_>, runtime: &Path) -> Re
     let mut leans = Vec::new();
     find_files(compile.bindings_dir, "lean", &mut leans);
     for lean in leans {
+        if lean.to_string_lossy().ends_with(".abi.lean") {
+            let mut cmd = Command::new("lean");
+            cmd.arg("-DwarningAsError=true").arg(&lean);
+            runner.run_command(&mut cmd)?;
+            continue;
+        }
         let stem = lean.file_stem().unwrap().to_string_lossy().into_owned();
         let lib = work.join("lib");
         fs::copy(&lean, lib.join(format!("{stem}.lean")))?;

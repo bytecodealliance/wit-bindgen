@@ -299,7 +299,7 @@ fn emit_type(ctx: &Ctx, out: &mut String, id: TypeId) -> Result<()> {
             writeln!(out, "  deriving Inhabited, BEq, Repr\n")?;
         }
         TypeDefKind::Flags(f) => {
-            let bits = match flags_repr(f) {
+            let bits = match Repr::flags(f.flags.len()) {
                 Repr::U8 => "UInt8",
                 Repr::U16 => "UInt16",
                 Repr::U32 => "UInt32",

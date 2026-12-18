@@ -10,6 +10,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use wit_bindgen_core::wit_parser::*;
 
+pub use crate::abi::{Primitive, Repr};
+
 thread_local! {
     /// Resources defined by exported interfaces; their handles are
     /// represented by a Lean object rather than a handle number.
@@ -49,81 +51,6 @@ pub fn dealias(resolve: &Resolve, mut id: TypeId) -> TypeId {
         id = *next;
     }
     id
-}
-
-/// The C-level representation of a Lean value.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Repr {
-    U8,
-    U16,
-    U32,
-    U64,
-    F32,
-    F64,
-    Obj,
-}
-
-impl Repr {
-    pub fn c_type(self) -> &'static str {
-        match self {
-            Repr::U8 => "uint8_t",
-            Repr::U16 => "uint16_t",
-            Repr::U32 => "uint32_t",
-            Repr::U64 => "uint64_t",
-            Repr::F32 => "float",
-            Repr::F64 => "double",
-            Repr::Obj => "lean_object*",
-        }
-    }
-
-    /// Size in bytes of a scalar stored in a constructor's scalar area.
-    pub fn size(self) -> usize {
-        match self {
-            Repr::U8 => 1,
-            Repr::U16 => 2,
-            Repr::U32 | Repr::F32 => 4,
-            Repr::U64 | Repr::F64 => 8,
-            Repr::Obj => unreachable!("objects are not stored in the scalar area"),
-        }
-    }
-
-    /// Suffix of the `lean_ctor_{get,set}_*` accessors for this scalar.
-    pub fn ctor_suffix(self) -> &'static str {
-        match self {
-            Repr::U8 => "uint8",
-            Repr::U16 => "uint16",
-            Repr::U32 => "uint32",
-            Repr::U64 => "uint64",
-            Repr::F32 => "float32",
-            Repr::F64 => "float",
-            Repr::Obj => unreachable!(),
-        }
-    }
-
-    /// Expression boxing the scalar `e` into a `lean_object*`.
-    pub fn box_expr(self, e: &str) -> String {
-        match self {
-            Repr::U8 | Repr::U16 => format!("lean_box({e})"),
-            Repr::U32 => format!("lean_box_uint32({e})"),
-            Repr::U64 => format!("lean_box_uint64({e})"),
-            Repr::F32 => format!("lean_box_float32({e})"),
-            Repr::F64 => format!("lean_box_float({e})"),
-            Repr::Obj => e.to_string(),
-        }
-    }
-
-    /// Expression unboxing the `lean_object*` `e` into a scalar.
-    pub fn unbox_expr(self, e: &str) -> String {
-        match self {
-            Repr::U8 => format!("((uint8_t) lean_unbox({e}))"),
-            Repr::U16 => format!("((uint16_t) lean_unbox({e}))"),
-            Repr::U32 => format!("lean_unbox_uint32({e})"),
-            Repr::U64 => format!("lean_unbox_uint64({e})"),
-            Repr::F32 => format!("lean_unbox_float32({e})"),
-            Repr::F64 => format!("lean_unbox_float({e})"),
-            Repr::Obj => e.to_string(),
-        }
-    }
 }
 
 /// A type with `Type::Id` aliases resolved to the type they stand for.
@@ -200,23 +127,23 @@ pub fn kind_of<'a>(resolve: &'a Resolve, ty: &Type) -> Kind<'a> {
     }
 }
 
-/// How Lean represents an inductive type whose constructors have no fields.
-fn enum_repr(cases: usize) -> Repr {
-    match cases {
-        // A one-constructor type carries no information and is boxed.
-        0 | 1 => Repr::Obj,
-        2..=256 => Repr::U8,
-        257..=65536 => Repr::U16,
-        _ => Repr::U32,
-    }
-}
-
-pub fn flags_repr(flags: &Flags) -> Repr {
-    match flags.flags.len() {
-        0..=8 => Repr::U8,
-        9..=16 => Repr::U16,
-        17..=32 => Repr::U32,
-        _ => Repr::U64,
+impl Kind<'_> {
+    pub fn primitive(&self) -> Option<Primitive> {
+        Some(match self {
+            Kind::Bool => Primitive::Bool,
+            Kind::U8 => Primitive::U8,
+            Kind::S8 => Primitive::S8,
+            Kind::U16 => Primitive::U16,
+            Kind::S16 => Primitive::S16,
+            Kind::U32 => Primitive::U32,
+            Kind::S32 => Primitive::S32,
+            Kind::U64 => Primitive::U64,
+            Kind::S64 => Primitive::S64,
+            Kind::F32 => Primitive::F32,
+            Kind::F64 => Primitive::F64,
+            Kind::Char => Primitive::Char,
+            _ => return None,
+        })
     }
 }
 
@@ -231,13 +158,23 @@ pub fn is_enum_like(variant: &Variant) -> bool {
 }
 
 pub fn repr_of(resolve: &Resolve, ty: &Type) -> Repr {
-    match kind_of(resolve, ty) {
-        Kind::Bool | Kind::U8 | Kind::S8 => Repr::U8,
-        Kind::U16 | Kind::S16 => Repr::U16,
-        Kind::U32 | Kind::S32 | Kind::Char => Repr::U32,
-        Kind::U64 | Kind::S64 => Repr::U64,
-        Kind::F32 => Repr::F32,
-        Kind::F64 => Repr::F64,
+    let kind = kind_of(resolve, ty);
+    if let Some(primitive) = kind.primitive() {
+        return primitive.repr();
+    }
+    match kind {
+        Kind::Bool
+        | Kind::U8
+        | Kind::S8
+        | Kind::U16
+        | Kind::S16
+        | Kind::U32
+        | Kind::S32
+        | Kind::U64
+        | Kind::S64
+        | Kind::F32
+        | Kind::F64
+        | Kind::Char => unreachable!("primitives are handled above"),
         Kind::String
         | Kind::Option(_)
         | Kind::Result(_)
@@ -261,11 +198,11 @@ pub fn repr_of(resolve: &Resolve, ty: &Type) -> Repr {
             [only] => repr_of(resolve, only),
             _ => Repr::Obj,
         },
-        Kind::Flags(f) => flags_repr(f),
-        Kind::Enum(e) => enum_repr(e.cases.len()),
+        Kind::Flags(f) => Repr::flags(f.flags.len()),
+        Kind::Enum(e) => Repr::enumeration(e.cases.len()),
         Kind::Variant(v) => {
             if is_enum_like(v) {
-                enum_repr(v.cases.len())
+                Repr::enumeration(v.cases.len())
             } else if is_trivial_variant(v) {
                 repr_of(resolve, v.cases[0].ty.as_ref().unwrap())
             } else {
@@ -273,29 +210,4 @@ pub fn repr_of(resolve: &Resolve, ty: &Type) -> Repr {
             }
         }
     }
-}
-
-/// Splits `fields` into the object fields (by index, in declaration order) and
-/// the scalar fields with their byte offsets in the constructor's scalar area.
-///
-/// Lean orders scalars by decreasing size, keeping declaration order within a
-/// size.
-pub fn ctor_layout(reprs: &[Repr]) -> (Vec<usize>, Vec<(usize, usize)>, usize) {
-    let objs = reprs
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| **r == Repr::Obj)
-        .map(|(i, _)| i)
-        .collect::<Vec<_>>();
-    let mut scalars = Vec::new();
-    let mut offset = 0;
-    for size in [8, 4, 2, 1] {
-        for (i, r) in reprs.iter().enumerate() {
-            if *r != Repr::Obj && r.size() == size {
-                scalars.push((i, offset));
-                offset += size;
-            }
-        }
-    }
-    (objs, scalars, offset)
 }

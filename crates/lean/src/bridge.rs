@@ -4,8 +4,9 @@
 //! static functions: `wl_to_<T>` (C struct to Lean value, copying), `wl_from_<T>`
 //! (Lean value to C struct, copying into `malloc`ed memory) and `wl_free_<T>`
 //! (deep `free` of a C struct). The layout rules for Lean values are in
-//! `repr.rs`.
+//! `repr.rs`; scalar operations and certified constructor plans are in `abi.rs`.
 
+use crate::abi::{Certificates, SequenceKind};
 use crate::repr::*;
 use crate::{Ctx, FuncRef};
 use anyhow::{Result, bail};
@@ -37,13 +38,15 @@ pub(crate) struct Bridge<'a, 'b> {
     /// Converter definitions, in dependency order.
     defs: String,
     done: HashSet<String>,
+    certificates: Certificates,
 }
 
-pub fn generate(ctx: &Ctx) -> Result<String> {
+pub fn generate(ctx: &Ctx) -> Result<(String, String)> {
     let mut b = Bridge {
         ctx,
         defs: String::new(),
         done: HashSet::new(),
+        certificates: Certificates::default(),
     };
     let mut funcs = String::new();
     let mut decls = String::new();
@@ -108,7 +111,7 @@ static void wl_init(void) {{
     out.push_str(&crate::threading::bridge(b.ctx));
     out.push_str("\n// Functions\n");
     out.push_str(&funcs);
-    Ok(out)
+    Ok((out, b.certificates.emit()?))
 }
 
 fn heck_snake(s: &str) -> String {
@@ -293,20 +296,25 @@ lean_object *{sym}(uint32_t h) {{
     /// An expression converting the C value `lv` (an lvalue) of type `ty` to
     /// its Lean representation (see `repr_of`).
     fn to_lean(&mut self, imp: bool, ty: &Type, lv: &str) -> Result<String> {
-        Ok(match kind_of(self.resolve(), ty) {
-            Kind::Bool | Kind::U8 | Kind::S8 => format!("((uint8_t) ({lv}))"),
-            Kind::U16 | Kind::S16 => format!("((uint16_t) ({lv}))"),
-            Kind::U32 | Kind::S32 | Kind::Char => format!("((uint32_t) ({lv}))"),
-            Kind::U64 | Kind::S64 => format!("((uint64_t) ({lv}))"),
-            Kind::F32 | Kind::F64 => format!("({lv})"),
-            Kind::Flags(f) => format!("(({}) ({lv}))", flags_repr(f).c_type()),
-            Kind::Enum(e) => match repr_of(self.resolve(), ty) {
-                Repr::Obj => {
-                    let _ = e;
+        let kind = kind_of(self.resolve(), ty);
+        if let Some(primitive) = kind.primitive() {
+            return Ok(primitive.to_lean(lv));
+        }
+        Ok(match kind {
+            Kind::Flags(f) => self
+                .certificates
+                .flags_plan(f.flags.len(), wit_bindgen_c::flags_repr(f))
+                .to_lean(lv),
+            Kind::Enum(e) => {
+                let plan = self
+                    .certificates
+                    .tag_plan(e.cases.len(), Vec::new(), e.tag())?;
+                if plan.lean == Repr::Obj {
                     "lean_box(0)".to_string()
+                } else {
+                    plan.to_lean(lv)
                 }
-                r => format!("(({}) ({lv}))", r.c_type()),
-            },
+            }
             Kind::Own(r) | Kind::Borrow(r) => {
                 let own = matches!(kind_of(self.resolve(), ty), Kind::Own(_));
                 let prefix = self.prefix(r)?;
@@ -335,22 +343,25 @@ lean_object *{sym}(uint32_t h) {{
     /// A statement storing the Lean value `lean` (borrowed) of type `ty` in
     /// the C lvalue `dst`.
     fn from_lean(&mut self, imp: bool, ty: &Type, lean: &str, dst: &str) -> Result<String> {
-        Ok(match kind_of(self.resolve(), ty) {
-            Kind::Bool => format!("{dst} = (({lean}) != 0);"),
-            Kind::Enum(_) if repr_of(self.resolve(), ty) == Repr::Obj => format!("{dst} = 0;"),
-            Kind::U8
-            | Kind::S8
-            | Kind::U16
-            | Kind::S16
-            | Kind::U32
-            | Kind::S32
-            | Kind::Char
-            | Kind::U64
-            | Kind::S64
-            | Kind::F32
-            | Kind::F64
-            | Kind::Flags(_)
-            | Kind::Enum(_) => format!("{dst} = ({}) ({lean});", self.ctype(imp, ty)?),
+        let kind = kind_of(self.resolve(), ty);
+        if let Some(primitive) = kind.primitive() {
+            return Ok(primitive.from_lean(lean, dst, &self.ctype(imp, ty)?));
+        }
+        Ok(match kind {
+            Kind::Flags(f) => self
+                .certificates
+                .flags_plan(f.flags.len(), wit_bindgen_c::flags_repr(f))
+                .from_lean(lean, dst),
+            Kind::Enum(e) => {
+                let plan = self
+                    .certificates
+                    .tag_plan(e.cases.len(), Vec::new(), e.tag())?;
+                if plan.lean == Repr::Obj {
+                    format!("{dst} = 0;")
+                } else {
+                    plan.from_lean(lean, dst)
+                }
+            }
             Kind::Own(r) | Kind::Borrow(r) => {
                 let own = matches!(kind_of(self.resolve(), ty), Kind::Own(_));
                 let prefix = self.prefix(r)?;
@@ -436,50 +447,20 @@ lean_object *{sym}(uint32_t h) {{
                         writeln!(from, "    {}", self.from_lean(imp, &only.ty, "o", &field)?)?;
                     }
                     fields => {
-                        let (objs, scalars, bytes) = ctor_layout(&reprs);
-                        writeln!(
-                            to,
-                            "    lean_object *r = lean_alloc_ctor(0, {}, {bytes});",
-                            objs.len()
-                        )?;
-                        for (slot, i) in objs.iter().enumerate() {
-                            let f = &fields[*i];
+                        let plan = self.certificates.record_plan(&reprs)?;
+                        writeln!(to, "    lean_object *r = {};", plan.allocate(0))?;
+                        for access in &plan.accesses {
+                            let f = &fields[access.index];
                             let field = format!("v->{}", to_c_ident(&f.name));
                             writeln!(
                                 to,
-                                "    lean_ctor_set(r, {slot}, {});",
-                                self.to_lean(imp, &f.ty, &field)?
+                                "    {}",
+                                access.store("r", &self.to_lean(imp, &f.ty, &field)?)
                             )?;
                             writeln!(
                                 from,
                                 "    {}",
-                                self.from_lean(
-                                    imp,
-                                    &f.ty,
-                                    &format!("lean_ctor_get(o, {slot})"),
-                                    &field
-                                )?
-                            )?;
-                        }
-                        for (i, off) in scalars {
-                            let f = &fields[i];
-                            let field = format!("v->{}", to_c_ident(&f.name));
-                            let sfx = reprs[i].ctor_suffix();
-                            let offset = format!("sizeof(void*)*{} + {off}", objs.len());
-                            writeln!(
-                                to,
-                                "    lean_ctor_set_{sfx}(r, {offset}, {});",
-                                self.to_lean(imp, &f.ty, &field)?
-                            )?;
-                            writeln!(
-                                from,
-                                "    {}",
-                                self.from_lean(
-                                    imp,
-                                    &f.ty,
-                                    &format!("lean_ctor_get_{sfx}(o, {offset})"),
-                                    &field
-                                )?
+                                self.from_lean(imp, &f.ty, &access.load("o"), &field)?
                             )?;
                         }
                         writeln!(to, "    return r;")?;
@@ -505,6 +486,9 @@ lean_object *{sym}(uint32_t h) {{
                     )?;
                 } else {
                     // Tuples are right-nested pairs: `(a, b, c)` is `(a, (b, c))`.
+                    let pair = self.certificates.record_plan(&[Repr::Obj, Repr::Obj])?;
+                    let first = &pair.accesses[0];
+                    let second = &pair.accesses[1];
                     writeln!(
                         to,
                         "    lean_object *acc = {};",
@@ -512,13 +496,16 @@ lean_object *{sym}(uint32_t h) {{
                     )?;
                     for i in (0..n - 1).rev() {
                         writeln!(to, "    {{")?;
-                        writeln!(to, "        lean_object *p = lean_alloc_ctor(0, 2, 0);")?;
+                        writeln!(to, "        lean_object *p = {};", pair.allocate(0))?;
                         writeln!(
                             to,
-                            "        lean_ctor_set(p, 0, {});",
-                            self.to_lean_boxed(imp, &t.types[i], &format!("v->f{i}"))?
+                            "        {}",
+                            first.store(
+                                "p",
+                                &self.to_lean_boxed(imp, &t.types[i], &format!("v->f{i}"))?
+                            )
                         )?;
-                        writeln!(to, "        lean_ctor_set(p, 1, acc);")?;
+                        writeln!(to, "        {}", second.store("p", "acc"))?;
                         writeln!(to, "        acc = p;")?;
                         writeln!(to, "    }}")?;
                     }
@@ -531,11 +518,11 @@ lean_object *{sym}(uint32_t h) {{
                             self.from_lean_boxed(
                                 imp,
                                 &t.types[i],
-                                "lean_ctor_get(cur, 0)",
+                                &first.load("cur"),
                                 &format!("v->f{i}")
                             )?
                         )?;
-                        writeln!(from, "    cur = lean_ctor_get(cur, 1);")?;
+                        writeln!(from, "    cur = {};", second.load("cur"))?;
                     }
                     writeln!(
                         from,
@@ -553,12 +540,14 @@ lean_object *{sym}(uint32_t h) {{
                 }
             }
             Kind::Option(t) => {
+                let plan = self.certificates.record_plan(&[Repr::Obj])?;
+                let payload = &plan.accesses[0];
                 writeln!(to, "    if (!v->is_some) return lean_box(0);")?;
-                writeln!(to, "    lean_object *r = lean_alloc_ctor(1, 1, 0);")?;
+                writeln!(to, "    lean_object *r = {};", plan.allocate(1))?;
                 writeln!(
                     to,
-                    "    lean_ctor_set(r, 0, {});",
-                    self.to_lean_boxed(imp, t, "v->val")?
+                    "    {}",
+                    payload.store("r", &self.to_lean_boxed(imp, t, "v->val")?)
                 )?;
                 writeln!(to, "    return r;")?;
                 writeln!(
@@ -569,7 +558,7 @@ lean_object *{sym}(uint32_t h) {{
                 writeln!(
                     from,
                     "    {}",
-                    self.from_lean_boxed(imp, t, "lean_ctor_get(o, 0)", "v->val")?
+                    self.from_lean_boxed(imp, t, &payload.load("o"), "v->val")?
                 )?;
                 writeln!(
                     free,
@@ -578,6 +567,8 @@ lean_object *{sym}(uint32_t h) {{
                 )?;
             }
             Kind::Result(r) => {
+                let plan = self.certificates.record_plan(&[Repr::Obj])?;
+                let access = &plan.accesses[0];
                 for (is_err, payload, name, tag) in
                     [(true, &r.err, "err", 0), (false, &r.ok, "ok", 1)]
                 {
@@ -587,15 +578,15 @@ lean_object *{sym}(uint32_t h) {{
                             self.from_lean_boxed(
                                 imp,
                                 t,
-                                "lean_ctor_get(o, 0)",
+                                &access.load("o"),
                                 &format!("v->val.{name}"),
                             )?,
                         ),
                         None => ("lean_box(0)".to_string(), String::new()),
                     };
                     writeln!(to, "    if ({}v->is_err) {{", if is_err { "" } else { "!" })?;
-                    writeln!(to, "        lean_object *r = lean_alloc_ctor({tag}, 1, 0);")?;
-                    writeln!(to, "        lean_ctor_set(r, 0, {boxed});")?;
+                    writeln!(to, "        lean_object *r = {};", plan.allocate(tag))?;
+                    writeln!(to, "        {}", access.store("r", &boxed))?;
                     writeln!(to, "        return r;")?;
                     writeln!(to, "    }}")?;
                     writeln!(from, "    if (lean_obj_tag(o) == {tag}) {{")?;
@@ -615,38 +606,49 @@ lean_object *{sym}(uint32_t h) {{
                 writeln!(to, "    abort();")?;
             }
             Kind::List(t) => {
-                if matches!(kind_of(resolve, t), Kind::U8) {
-                    writeln!(
-                        to,
-                        "    lean_object *r = lean_alloc_sarray(1, v->len, v->len);"
-                    )?;
+                let kind = if matches!(kind_of(resolve, t), Kind::U8) {
+                    SequenceKind::Bytes
+                } else {
+                    SequenceKind::List
+                };
+                let plan = self.certificates.sequence_plan(kind, repr_of(resolve, t));
+                writeln!(to, "    lean_object *r = {};", plan.allocate("v->len"))?;
+                if plan.is_bytes() {
                     writeln!(
                         to,
                         "    if (v->len) memcpy(lean_sarray_cptr(r), v->ptr, v->len);"
                     )?;
                     writeln!(to, "    return r;")?;
-                    writeln!(from, "    size_t n = lean_sarray_size(o);")?;
+                    writeln!(from, "    size_t n = {};", plan.size("o"))?;
                     writeln!(from, "    v->ptr = malloc(n ? n : 1);")?;
                     writeln!(from, "    if (n) memcpy(v->ptr, lean_sarray_cptr(o), n);")?;
                     writeln!(from, "    v->len = n;")?;
                 } else {
-                    writeln!(to, "    lean_object *r = lean_alloc_array(v->len, v->len);")?;
                     writeln!(to, "    for (size_t i = 0; i < v->len; i++) {{")?;
                     writeln!(
                         to,
-                        "        lean_array_set_core(r, i, {});",
-                        self.to_lean_boxed(imp, t, "v->ptr[i]")?
+                        "        {}",
+                        plan.store(
+                            "r",
+                            "i",
+                            &plan.box_expr(&self.to_lean(imp, t, "v->ptr[i]")?)
+                        )
                     )?;
                     writeln!(to, "    }}")?;
                     writeln!(to, "    return r;")?;
-                    writeln!(from, "    size_t n = lean_array_size(o);")?;
+                    writeln!(from, "    size_t n = {};", plan.size("o"))?;
                     writeln!(from, "    v->ptr = malloc(sizeof(*v->ptr) * (n ? n : 1));")?;
                     writeln!(from, "    v->len = n;")?;
                     writeln!(from, "    for (size_t i = 0; i < n; i++) {{")?;
                     writeln!(
                         from,
                         "        {}",
-                        self.from_lean_boxed(imp, t, "lean_array_get_core(o, i)", "v->ptr[i]")?
+                        self.from_lean(
+                            imp,
+                            t,
+                            &plan.unbox_expr(&plan.load("o", "i")),
+                            "v->ptr[i]"
+                        )?
                     )?;
                     writeln!(from, "    }}")?;
                 }
@@ -659,12 +661,20 @@ lean_object *{sym}(uint32_t h) {{
             }
             Kind::FixedList(t, n) => {
                 // A `Vector` has the representation of its underlying `Array`.
-                writeln!(to, "    lean_object *r = lean_alloc_array({n}, {n});")?;
+                let plan = self
+                    .certificates
+                    .sequence_plan(SequenceKind::Fixed(n), repr_of(resolve, t));
+                let n = plan.length("v->len");
+                writeln!(to, "    lean_object *r = {};", plan.allocate(&n))?;
                 writeln!(to, "    for (size_t i = 0; i < {n}; i++) {{")?;
                 writeln!(
                     to,
-                    "        lean_array_set_core(r, i, {});",
-                    self.to_lean_boxed(imp, t, "v->elems[i]")?
+                    "        {}",
+                    plan.store(
+                        "r",
+                        "i",
+                        &plan.box_expr(&self.to_lean(imp, t, "v->elems[i]")?)
+                    )
                 )?;
                 writeln!(to, "    }}")?;
                 writeln!(to, "    return r;")?;
@@ -672,7 +682,12 @@ lean_object *{sym}(uint32_t h) {{
                 writeln!(
                     from,
                     "        {}",
-                    self.from_lean_boxed(imp, t, "lean_array_get_core(o, i)", "v->elems[i]")?
+                    self.from_lean(
+                        imp,
+                        t,
+                        &plan.unbox_expr(&plan.load("o", "i")),
+                        "v->elems[i]"
+                    )?
                 )?;
                 writeln!(from, "    }}")?;
                 if self.needs_free(t) {
@@ -682,36 +697,42 @@ lean_object *{sym}(uint32_t h) {{
                 }
             }
             Kind::Map(k, vt) => {
-                writeln!(to, "    lean_object *r = lean_alloc_array(v->len, v->len);")?;
+                let plan = self
+                    .certificates
+                    .sequence_plan(SequenceKind::Map, Repr::Obj);
+                let entry = self.certificates.record_plan(&[Repr::Obj, Repr::Obj])?;
+                let key = &entry.accesses[0];
+                let value = &entry.accesses[1];
+                writeln!(to, "    lean_object *r = {};", plan.allocate("v->len"))?;
                 writeln!(to, "    for (size_t i = 0; i < v->len; i++) {{")?;
-                writeln!(to, "        lean_object *p = lean_alloc_ctor(0, 2, 0);")?;
+                writeln!(to, "        lean_object *p = {};", entry.allocate(0))?;
                 writeln!(
                     to,
-                    "        lean_ctor_set(p, 0, {});",
-                    self.to_lean_boxed(imp, k, "v->ptr[i].key")?
+                    "        {}",
+                    key.store("p", &self.to_lean_boxed(imp, k, "v->ptr[i].key")?)
                 )?;
                 writeln!(
                     to,
-                    "        lean_ctor_set(p, 1, {});",
-                    self.to_lean_boxed(imp, vt, "v->ptr[i].value")?
+                    "        {}",
+                    value.store("p", &self.to_lean_boxed(imp, vt, "v->ptr[i].value")?)
                 )?;
-                writeln!(to, "        lean_array_set_core(r, i, p);")?;
+                writeln!(to, "        {}", plan.store("r", "i", "p"))?;
                 writeln!(to, "    }}")?;
                 writeln!(to, "    return r;")?;
-                writeln!(from, "    size_t n = lean_array_size(o);")?;
+                writeln!(from, "    size_t n = {};", plan.size("o"))?;
                 writeln!(from, "    v->ptr = malloc(sizeof(*v->ptr) * (n ? n : 1));")?;
                 writeln!(from, "    v->len = n;")?;
                 writeln!(from, "    for (size_t i = 0; i < n; i++) {{")?;
-                writeln!(from, "        lean_object *p = lean_array_get_core(o, i);")?;
+                writeln!(from, "        lean_object *p = {};", plan.load("o", "i"))?;
                 writeln!(
                     from,
                     "        {}",
-                    self.from_lean_boxed(imp, k, "lean_ctor_get(p, 0)", "v->ptr[i].key")?
+                    self.from_lean_boxed(imp, k, &key.load("p"), "v->ptr[i].key")?
                 )?;
                 writeln!(
                     from,
                     "        {}",
-                    self.from_lean_boxed(imp, vt, "lean_ctor_get(p, 1)", "v->ptr[i].value")?
+                    self.from_lean_boxed(imp, vt, &value.load("p"), "v->ptr[i].value")?
                 )?;
                 writeln!(from, "    }}")?;
                 writeln!(free, "    for (size_t i = 0; i < v->len; i++) {{")?;
@@ -721,14 +742,16 @@ lean_object *{sym}(uint32_t h) {{
                 writeln!(free, "    if (v->len > 0) free(v->ptr);")?;
             }
             Kind::Variant(v) => {
-                let n = v.cases.len();
                 if is_enum_like(v) {
-                    if repr_of(resolve, ty) == Repr::Obj {
+                    let plan = self
+                        .certificates
+                        .tag_plan(v.cases.len(), Vec::new(), v.tag())?;
+                    if plan.lean == Repr::Obj {
                         writeln!(to, "    (void) v;\n    return lean_box(0);")?;
                         writeln!(from, "    (void) o;\n    v->tag = 0;")?;
                     } else {
-                        writeln!(to, "    return ({lr}) v->tag;")?;
-                        writeln!(from, "    v->tag = o;")?;
+                        writeln!(to, "    return {};", plan.to_lean("v->tag"))?;
+                        writeln!(from, "    {}", plan.from_lean("o", "v->tag"))?;
                     }
                 } else if is_trivial_variant(v) {
                     let case = &v.cases[0];
@@ -738,6 +761,14 @@ lean_object *{sym}(uint32_t h) {{
                     writeln!(from, "    v->tag = 0;")?;
                     writeln!(from, "    {}", self.from_lean(imp, t, "o", &field)?)?;
                 } else {
+                    let payloads = v
+                        .cases
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, c)| c.ty.map(|_| i))
+                        .collect();
+                    self.certificates
+                        .tag_plan(v.cases.len(), payloads, v.tag())?;
                     writeln!(to, "    switch (v->tag) {{")?;
                     writeln!(from, "    switch (lean_obj_tag(o)) {{")?;
                     writeln!(free, "    switch (v->tag) {{")?;
@@ -750,44 +781,19 @@ lean_object *{sym}(uint32_t h) {{
                             Some(t) => {
                                 let field = format!("v->val.{}", to_c_ident(&case.name));
                                 let repr = repr_of(resolve, t);
-                                if repr == Repr::Obj {
-                                    writeln!(
-                                        to,
-                                        "        lean_object *r = lean_alloc_ctor({i}, 1, 0);"
-                                    )?;
-                                    writeln!(
-                                        to,
-                                        "        lean_ctor_set(r, 0, {});",
-                                        self.to_lean(imp, t, &field)?
-                                    )?;
-                                    writeln!(
-                                        from,
-                                        "        {}",
-                                        self.from_lean(imp, t, "lean_ctor_get(o, 0)", &field)?
-                                    )?;
-                                } else {
-                                    let sfx = repr.ctor_suffix();
-                                    writeln!(
-                                        to,
-                                        "        lean_object *r = lean_alloc_ctor({i}, 0, {});",
-                                        repr.size()
-                                    )?;
-                                    writeln!(
-                                        to,
-                                        "        lean_ctor_set_{sfx}(r, 0, {});",
-                                        self.to_lean(imp, t, &field)?
-                                    )?;
-                                    writeln!(
-                                        from,
-                                        "        {}",
-                                        self.from_lean(
-                                            imp,
-                                            t,
-                                            &format!("lean_ctor_get_{sfx}(o, 0)"),
-                                            &field
-                                        )?
-                                    )?;
-                                }
+                                let plan = self.certificates.record_plan(&[repr])?;
+                                let access = &plan.accesses[0];
+                                writeln!(to, "        lean_object *r = {};", plan.allocate(i))?;
+                                writeln!(
+                                    to,
+                                    "        {}",
+                                    access.store("r", &self.to_lean(imp, t, &field)?)
+                                )?;
+                                writeln!(
+                                    from,
+                                    "        {}",
+                                    self.from_lean(imp, t, &access.load("o"), &field)?
+                                )?;
                                 writeln!(to, "        return r;")?;
                                 let f = self.free(imp, t, &format!("&{field}"))?;
                                 if !f.is_empty() {
@@ -802,7 +808,6 @@ lean_object *{sym}(uint32_t h) {{
                     writeln!(to, "    }}")?;
                     writeln!(from, "    }}")?;
                     writeln!(free, "    default: break;\n    }}")?;
-                    let _ = n;
                 }
                 if is_enum_like(v) || is_trivial_variant(v) {
                     if let Some(t) = v.cases.first().and_then(|c| c.ty.as_ref()) {
