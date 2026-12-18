@@ -266,6 +266,7 @@ lean_object *{sym}(uint32_t h) {{
     fn needs_free(&self, ty: &Type) -> bool {
         match kind_of(self.resolve(), ty) {
             Kind::String | Kind::List(_) | Kind::Map(..) => true,
+            Kind::FixedList(t, _) => self.needs_free(&t.clone()),
             Kind::Record(r) => r.fields.iter().any(|f| self.needs_free(&f.ty)),
             Kind::Tuple(t) => t.types.iter().any(|t| self.needs_free(t)),
             Kind::Option(t) => self.needs_free(t),
@@ -654,6 +655,30 @@ lean_object *{sym}(uint32_t h) {{
                     writeln!(free, "    }}")?;
                 }
                 writeln!(free, "    if (v->len > 0) free(v->ptr);")?;
+            }
+            Kind::FixedList(t, n) => {
+                // A `Vector` has the representation of its underlying `Array`.
+                writeln!(to, "    lean_object *r = lean_alloc_array({n}, {n});")?;
+                writeln!(to, "    for (size_t i = 0; i < {n}; i++) {{")?;
+                writeln!(
+                    to,
+                    "        lean_array_set_core(r, i, {});",
+                    self.to_lean_boxed(imp, t, "v->elems[i]")?
+                )?;
+                writeln!(to, "    }}")?;
+                writeln!(to, "    return r;")?;
+                writeln!(from, "    for (size_t i = 0; i < {n}; i++) {{")?;
+                writeln!(
+                    from,
+                    "        {}",
+                    self.from_lean_boxed(imp, t, "lean_array_get_core(o, i)", "v->elems[i]")?
+                )?;
+                writeln!(from, "    }}")?;
+                if self.needs_free(t) {
+                    writeln!(free, "    for (size_t i = 0; i < {n}; i++) {{")?;
+                    writeln!(free, "        {}", self.free(imp, t, "&v->elems[i]")?)?;
+                    writeln!(free, "    }}")?;
+                }
             }
             Kind::Map(k, vt) => {
                 writeln!(to, "    lean_object *r = lean_alloc_array(v->len, v->len);")?;
