@@ -352,7 +352,10 @@ impl RecordPlan {
         let numbers = |values: &[usize]| {
             values
                 .iter()
-                .map(usize::to_string)
+                .map(|value| {
+                    assert!(*value < 1 << 16, "certificate tables hold 16-bit entries");
+                    value.to_string()
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -365,15 +368,16 @@ impl RecordPlan {
         writeln!(
             out,
             "\ndef plan{index} : RecordPlan {} where
-  fields := #v[{fields}]
-  order := #v[{}]
-  inverse := #v[{}]
-  offsets := #v[{}]
-  accessors := #v[{accessors}]
+  fields := Table.repr (Table.ofList ([{fields}].map Repr.index))
+  order := Table.fin (Table.ofList [{}])
+  inverse := Table.fin (Table.ofList [{}])
+  offsets := Table.get (Table.ofList [{}])
+  accessors := Table.repr (Table.ofList ([{accessors}].map Repr.index))
   objects := {}
   scalarBytes := {}
 
-theorem plan{index}_valid : plan{index}.Valid := by decide +kernel
+theorem plan{index}_valid : plan{index}.Valid :=
+  plan{index}.valid_of_checked (by decide +kernel)
 
 example (memory : Memory α) (values : plan{index}.Values α) :
     plan{index}.load (plan{index}.store memory values) = values :=

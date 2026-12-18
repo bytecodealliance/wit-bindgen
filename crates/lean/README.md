@@ -66,7 +66,10 @@ The Lean kernel checks:
   maximum constructor tag (243).
 * Each emitted constructor plan's field permutation and inverse, accessor widths,
   object slots, stable width-descending scalar order, relative alignment,
-  non-overlap and bounds.
+  non-overlap and bounds. The kernel decides a linear condition on adjacent slots,
+  proved to imply the pairwise properties, over plan tables packed into natural
+  numbers, so certificates for the largest constructors Lean accepts (1023 scalar
+  bytes or 255 objects) check in seconds.
 * Executable reads/writes in a byte-addressed memory model with separate opaque
   object slots: loading after executing a valid constructor plan preserves every
   field's byte payload or object reference, including source-field reordering.

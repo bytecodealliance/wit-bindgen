@@ -185,11 +185,12 @@ fn certificates() -> Result<()> {
     );
     let source = fs::read_to_string(&certificate)?;
     for field in ["offsets", "inverse", "accessors"] {
-        let prefix = format!("{field} := #v[");
-        let (before, rest) = source
-            .split_once(&prefix)
+        let (head, rest) = source
+            .split_once(&format!("{field} := "))
             .with_context(|| format!("no {field} certificate to corrupt"))?;
-        let (entries, after) = rest.split_once(']').context("unterminated field vector")?;
+        let (table, rest) = rest.split_once('[').context("no field table")?;
+        let prefix = format!("{head}{field} := {table}[");
+        let (entries, after) = rest.split_once(']').context("unterminated field table")?;
         let mut values = entries.split(',').map(str::trim).collect::<Vec<_>>();
         if field == "accessors" {
             *values
@@ -197,9 +198,9 @@ fn certificates() -> Result<()> {
                 .find(|value| **value == ".u64")
                 .context("no u64 accessor to corrupt")? = ".u32";
         } else {
-            *values.last_mut().context("empty field vector")? = "0";
+            *values.last_mut().context("empty field table")? = "0";
         }
-        let corrupted = format!("{before}{prefix}{}]{after}", values.join(", "));
+        let corrupted = format!("{prefix}{}]{after}", values.join(", "));
         reject_certificate(&certificate, &corrupted)
             .with_context(|| format!("corrupt {field} was not rejected"))?;
     }
@@ -238,13 +239,23 @@ fn certificates() -> Result<()> {
             .arg(&certificate),
     );
 
-    let spill = work.join("spill");
-    write_files(&spill, &generate(&spill_wit(255), "w")?)?;
-    run_command(
-        Command::new("lean")
-            .arg("-DwarningAsError=true")
-            .arg(spill.join("w.abi.lean")),
+    let fields = (0..1023)
+        .map(|i| format!("b{i}: u8"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let bytes_wit = format!(
+        "package test:bytes; interface i {{ record r {{ {fields} }} f: func(x: r); }} \
+         world w {{ export i; }}"
     );
+    for (name, wit) in [("spill", spill_wit(255)), ("bytes", bytes_wit)] {
+        let dir = work.join(name);
+        write_files(&dir, &generate(&wit, "w")?)?;
+        run_command(
+            Command::new("lean")
+                .arg("-DwarningAsError=true")
+                .arg(dir.join("w.abi.lean")),
+        );
+    }
     Ok(())
 }
 
