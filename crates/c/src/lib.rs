@@ -254,11 +254,6 @@ impl C {
     pub fn renamed_interfaces(&self) -> &HashMap<WorldKey, String> {
         &self.renamed_interfaces
     }
-
-    /// Options this generator was configured with.
-    pub fn opts(&self) -> &Opts {
-        &self.opts
-    }
 }
 
 #[derive(Clone, Debug, Default)]
