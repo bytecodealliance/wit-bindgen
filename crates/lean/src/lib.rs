@@ -19,6 +19,7 @@ mod bridge;
 mod lean_gen;
 mod names;
 mod repr;
+mod threading;
 
 use anyhow::{Result, bail};
 use heck::ToSnakeCase;

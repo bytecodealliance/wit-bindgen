@@ -11,9 +11,16 @@ vcpkg_from_github(
     PATCHES "${RUNTIME_RECIPE}/lean-wasi.patch"
 )
 
+if(TARGET_TRIPLET MATCHES "wasip3")
+    set(THREADS ON)
+else()
+    set(THREADS OFF)
+endif()
+
 vcpkg_cmake_configure(
     SOURCE_PATH "${RUNTIME_RECIPE}"
     OPTIONS
+        "-DLEAN_WASI_THREADS=${THREADS}"
         "-DLEAN_SOURCE=${SOURCE_PATH}"
         -DLEAN_GIT_SHA1=611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9
         "-DWASI_SDK=$ENV{WASI_SDK_PATH}"

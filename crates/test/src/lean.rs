@@ -93,7 +93,7 @@ impl LanguageMethods for Lean {
     }
 
     fn compile(&self, runner: &Runner, compile: &Compile<'_>) -> Result<()> {
-        let Some(runtime) = wasm_runtime() else {
+        let Some(runtime) = wasm_runtime(&runner.opts.c.c_target) else {
             bail!(
                 "building Lean components requires the `lean4-wasi` vcpkg install, see crates/lean/tests/vcpkg/README.md"
             )
@@ -103,11 +103,11 @@ impl LanguageMethods for Lean {
 
     fn should_fail_compile(
         &self,
-        _runner: &Runner,
+        runner: &Runner,
         _path: &Path,
         _config: &crate::config::WitConfig,
     ) -> bool {
-        wasm_runtime().is_none()
+        wasm_runtime(&runner.opts.c.c_target).is_none()
     }
 
     fn verify(&self, runner: &Runner, verify: &Verify<'_>) -> Result<()> {
@@ -147,9 +147,10 @@ impl LanguageMethods for Lean {
 
 /// The install of the `lean4-wasi` vcpkg port in `crates/lean/tests/vcpkg`
 /// (see its README), when it has been built.
-fn wasm_runtime() -> Option<PathBuf> {
+fn wasm_runtime(target: &str) -> Option<PathBuf> {
     let installed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../lean/tests/vcpkg/vcpkg_installed/wasm32-wasip2");
+        .join("../lean/tests/vcpkg/vcpkg_installed")
+        .join(target);
     installed
         .join("lib/libleanrt.a")
         .exists()
@@ -170,10 +171,17 @@ fn build_component(runner: &Runner, compile: &Compile<'_>, runtime: &Path) -> Re
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(work.join("lib"))?;
     let world = &compile.component.bindgen.world;
-    let target = "--target=wasm32-wasip2";
+    let triple = &runner.opts.c.c_target;
+    // wasm32-wasip3 builds use the sysroot with cooperative threads.
+    let sysroot = triple
+        .contains("wasip3")
+        .then(|| sdk.join("share/wasi-sysroot/experimental-coop-threads"));
     let sdk_clang = |cxx: bool| {
         let mut cmd = Command::new(sdk.join(if cxx { "bin/clang++" } else { "bin/clang" }));
-        cmd.arg(target);
+        cmd.arg(format!("--target={triple}"));
+        if let Some(sysroot) = &sysroot {
+            cmd.arg(format!("--sysroot={}", sysroot.display()));
+        }
         cmd
     };
 
@@ -245,7 +253,9 @@ fn build_component(runner: &Runner, compile: &Compile<'_>, runtime: &Path) -> Re
         .arg("-Wl,-z,stack-size=8388608")
         .arg(format!(
             "-L{}",
-            sdk.join("share/wasi-sysroot/lib/wasm32-wasip2/eh")
+            sdk.join("share/wasi-sysroot/lib")
+                .join(triple)
+                .join("eh")
                 .display()
         ))
         .args(&objects)

@@ -508,6 +508,16 @@ lean_object *lean_wit_waitable_set_poll(uint32_t set) {{
             r#"
 // Tasks: calls of async exports. The continuation is kept in the context of the task. Closures
 // of `BaseIO` take the world as an additional argument.
+#ifdef __wasm_libcall_thread_context__
+// libc keeps the thread-local storage and stack pointer in the context slots then.
+static _Thread_local lean_object *wl_task_k;
+#define wl_task_get() (wl_task_k)
+#define wl_task_set(k) (wl_task_k = (k))
+#else
+#define wl_task_get() ((lean_object *) {snake}_context_get_0())
+#define wl_task_set(k) {snake}_context_set_0(k)
+#endif
+
 static uint32_t wl_next(lean_object *next) {{
     if (lean_is_scalar(next)) return 0;
     lean_object *k = lean_ctor_get(next, 0);
@@ -518,13 +528,13 @@ static uint32_t wl_next(lean_object *next) {{
         code = 2 | (set << 4);
     }}
     lean_dec(next);
-    {snake}_context_set_0(k);
+    wl_task_set(k);
     return code;
 }}
 
 static uint32_t wl_resume({snake}_event_t *e) {{
-    lean_object *k = {snake}_context_get_0();
-    {snake}_context_set_0(NULL);
+    lean_object *k = wl_task_get();
+    wl_task_set(NULL);
     return wl_next(lean_apply_2(k, wl_event(e), lean_box(0)));
 }}
 "#

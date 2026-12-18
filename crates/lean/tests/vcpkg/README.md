@@ -25,3 +25,24 @@ output with wasi-sdk (`--target=wasm32-wasip2`, `-fwasm-exceptions`, `-mexec-mod
 links the three libraries and `-lunwind`, converts the legacy exception handling instructions
 with Binaryen (`wasm-opt --enable-exception-handling --translate-to-exnref`), as Wasmtime does
 not accept them, and encodes the component.
+
+## Threads (`wasm32-wasip3`)
+
+The default `wasm32-wasip2` runtime is single threaded. Installing the `wasm32-wasip3` triplet
+instead builds the runtime with threads (`Task`, `IO.asTask`) on wasi-sdk's experimental
+cooperative-threads sysroot (`share/wasi-sysroot/experimental-coop-threads`), where threads switch
+only at blocking points:
+
+```sh
+vcpkg install --triplet wasm32-wasip3 --x-install-root=vcpkg_installed
+wit-bindgen test --languages lean --c-target wasm32-wasip3 --runner ./wasmtime-p3.sh tests/runtime
+```
+
+where the runner runs `wasmtime -Wcomponent-model-async,component-model-threading -Sp3 "$@"`.
+
+`wit-bindgen lean --generate-threading-helpers` additionally binds the component-model thread
+builtins as `<World>.Thread` (`index`, `yield`, `spawn`, `suspend`, `resumeLater`, and the
+`suspendThenResume`/`yieldThenResume`/`suspendThenPromote`/`yieldThenPromote` switches). Run
+them with `-Wcomponent-model-async,component-model-threading -Sp3`; see
+`crates/lean/tests/threads`. `Thread.spawn` uses `pthread_create`, because only libc sets up the
+stack and thread-local storage of a new thread.

@@ -52,6 +52,7 @@ pub fn generate(ctx: &Ctx) -> Result<String> {
     )?;
 
     out.push_str(&crate::async_::lean_prelude(ctx)?);
+    out.push_str(&crate::threading::lean_decls(ctx));
 
     let mut live = LiveTypes::default();
     live.add_world(resolve, ctx.world);
