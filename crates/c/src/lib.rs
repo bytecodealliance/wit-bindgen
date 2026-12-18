@@ -212,6 +212,22 @@ impl C {
         &self.future_helpers
     }
 
+    /// Forces functions matching the `--sync` directive to be bound
+    /// synchronously.
+    pub fn push_sync(&mut self, directive: &str) {
+        self.opts.async_.push(directive);
+    }
+
+    /// Whether the import `func` is bound with the async lowering.
+    pub fn is_async_import(
+        &self,
+        resolve: &Resolve,
+        key: Option<&WorldKey>,
+        func: &Function,
+    ) -> bool {
+        self.opts.async_.clone().is_async(resolve, key, func, true)
+    }
+
     /// The name of the world as used to prefix generated C identifiers.
     pub fn world_name(&self) -> &str {
         &self.world

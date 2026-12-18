@@ -66,7 +66,7 @@ fn kind_name(h: &Helper) -> &'static str {
 /// The Lean declarations of the types of futures and streams, or nothing if
 /// the world does not use any.
 pub fn lean_prelude(ctx: &Ctx) -> Result<String> {
-    if helpers(ctx)?.is_empty() {
+    if helpers(ctx)?.is_empty() && !ctx.has_async_imports() {
         return Ok(String::new());
     }
     Ok(format!(
@@ -252,6 +252,48 @@ def leave (waitable : UInt32) : BaseIO Unit := join ⟨0⟩ waitable
 @[extern "lean_wit_waitable_set_drop"] opaque drop (set : WaitableSet) : BaseIO Unit
 end WaitableSet
 
+/-- The state of a `Subtask`. -/
+inductive SubtaskState where
+  | starting
+  | started
+  | returned
+  | startedCancelled
+  | returnedCancelled
+  deriving Inhabited, BEq, Repr
+
+opaque SubtaskPointed : NonemptyType
+/-- A call of an async import that may still be running. Once the call has returned, `result`
+    returns its value. Call `drop` when done with it, after it has finished. -/
+def Subtask (_α : Type) : Type := SubtaskPointed.type
+instance : Nonempty (Subtask α) := SubtaskPointed.property
+
+namespace Subtask
+/-- The handle to join to a `WaitableSet` to be told of progress with `WaitEvent.subtask`. It is
+    `0` if the call returned before it was started. -/
+@[extern "lean_wit_subtask_handle"] opaque handle (s : @& Subtask α) : BaseIO UInt32
+@[extern "lean_wit_subtask_state"] private opaque stateRaw (s : @& Subtask α) : BaseIO UInt32
+/-- The state of the call as last reported. -/
+def state (s : Subtask α) : BaseIO SubtaskState := do
+  return match ← stateRaw s with
+  | 0 => .starting
+  | 1 => .started
+  | 2 => .returned
+  | 3 => .startedCancelled
+  | _ => .returnedCancelled
+/-- Records the `code` of a `WaitEvent.subtask` event for this subtask. -/
+@[extern "lean_wit_subtask_update"] opaque update (s : @& Subtask α) (code : UInt32) : BaseIO Unit
+/-- Requests cancellation and blocks until the call has stopped, returning its state. -/
+@[extern "lean_wit_subtask_cancel"] private opaque cancelRaw (s : @& Subtask α) : BaseIO UInt32
+def cancel (s : Subtask α) : BaseIO SubtaskState := do
+  let _ ← cancelRaw s
+  state s
+/-- The value returned by the call, once its state is `returned`. It can be taken once. -/
+@[extern "lean_wit_subtask_result"] opaque result (s : @& Subtask α) : BaseIO (Option α)
+/-- Releases the handle, which must be done once the call has finished and been removed from
+    its `WaitableSet`. -/
+@[extern "lean_wit_subtask_drop"] opaque drop (s : @& Subtask α) : BaseIO Unit
+end Subtask
+
 class FutureOps (α : Type) where
   new : BaseIO (FutureReader α × FutureWriter α)
   read : FutureReader α → BaseIO (WaitableStatus × ReadBuf α)
@@ -323,12 +365,15 @@ end ReadBuf
 
 "#;
 
+const SUBTASK_RETURNED: u32 = 2;
+
 /// The C bridge for futures and streams, or nothing if the world does not use
 /// any.
 pub fn bridge(b: &mut Bridge) -> Result<String> {
     let ctx = b.ctx;
     let helpers = helpers(ctx)?;
-    if helpers.is_empty() {
+    let subtasks = ctx.has_async_imports();
+    if helpers.is_empty() && !subtasks {
         return Ok(String::new());
     }
     let snake = {
@@ -336,9 +381,9 @@ pub fn bridge(b: &mut Bridge) -> Result<String> {
         ctx.c.world_name().to_snake_case()
     };
     let mut out = String::new();
-    write!(
-        out,
-        r#"
+    if !helpers.is_empty() {
+        out.push_str(&format!(
+            r#"
 // Futures and streams
 typedef struct {{
     void *buf;
@@ -392,7 +437,12 @@ static lean_object *wl_pair(lean_object *a, lean_object *b) {{
     lean_ctor_set(p, 1, b);
     return p;
 }}
-
+"#
+        ));
+    }
+    write!(
+        out,
+        r#"
 uint32_t lean_wit_waitable_set_new(void) {{
     return {snake}_waitable_set_new();
 }}
@@ -428,6 +478,96 @@ lean_object *lean_wit_waitable_set_poll(uint32_t set) {{
 }}
 "#
     )?;
+    if subtasks {
+        write!(
+            out,
+            r#"
+// Subtasks: calls of async imports
+typedef struct {{
+    uint32_t handle;
+    uint32_t state;
+    int taken;
+    void *call;
+    // Converts the result into a Lean value, and frees it.
+    lean_object *(*take)(void *call);
+    // Frees the call. The result is freed too if `owns_result`.
+    void (*cleanup)(void *call, int owns_result);
+}} wl_subtask;
+
+static int wl_subtask_owns_result(wl_subtask *s) {{
+    return s->state == {SUBTASK_RETURNED} && !s->taken;
+}}
+
+static void wl_subtask_finalize(void *p) {{
+    wl_subtask *s = p;
+    s->cleanup(s->call, wl_subtask_owns_result(s));
+    free(s);
+}}
+
+static void wl_subtask_foreach(void *p, b_lean_obj_arg f) {{
+    (void) p;
+    (void) f;
+}}
+
+static lean_external_class *wl_subtask_class(void) {{
+    static lean_external_class *c;
+    if (!c) c = lean_register_external_class(wl_subtask_finalize, wl_subtask_foreach);
+    return c;
+}}
+
+static lean_object *wl_subtask_new(uint32_t status, void *call,
+        lean_object *(*take)(void *), void (*cleanup)(void *, int)) {{
+    wl_subtask *s = malloc(sizeof(*s));
+    s->handle = status >> 4;
+    s->state = status & 0xf;
+    s->taken = 0;
+    s->call = call;
+    s->take = take;
+    s->cleanup = cleanup;
+    return lean_alloc_external(wl_subtask_class(), s);
+}}
+
+static wl_subtask *wl_subtask_get(b_lean_obj_arg o) {{
+    return (wl_subtask *) lean_get_external_data(o);
+}}
+
+uint32_t lean_wit_subtask_handle(b_lean_obj_arg o) {{
+    return wl_subtask_get(o)->handle;
+}}
+
+uint32_t lean_wit_subtask_state(b_lean_obj_arg o) {{
+    return wl_subtask_get(o)->state;
+}}
+
+lean_object *lean_wit_subtask_update(b_lean_obj_arg o, uint32_t code) {{
+    wl_subtask_get(o)->state = code & 0xf;
+    return lean_box(0);
+}}
+
+uint32_t lean_wit_subtask_cancel(b_lean_obj_arg o) {{
+    wl_subtask *s = wl_subtask_get(o);
+    if (s->handle) s->state = {snake}_subtask_cancel(s->handle) & 0xf;
+    return s->state;
+}}
+
+lean_object *lean_wit_subtask_drop(b_lean_obj_arg o) {{
+    wl_subtask *s = wl_subtask_get(o);
+    if (s->handle) {snake}_subtask_drop(s->handle);
+    s->handle = 0;
+    return lean_box(0);
+}}
+
+lean_object *lean_wit_subtask_result(b_lean_obj_arg o) {{
+    wl_subtask *s = wl_subtask_get(o);
+    if (!wl_subtask_owns_result(s)) return lean_box(0);
+    s->taken = 1;
+    lean_object *r = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(r, 0, s->take(s->call));
+    return r;
+}}
+"#
+        )?;
+    }
     for h in helpers.iter() {
         let n = &h.name;
         // The converters of a named type depend on whether it is imported.

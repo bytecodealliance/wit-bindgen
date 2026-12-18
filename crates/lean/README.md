@@ -40,10 +40,17 @@ erased world token of `BaseIO` in the C ABI).
 ## Status
 
 Supported: functions, all types in the table, and resources. `async` functions are
-bound synchronously (the generator forces `--sync=all`): an async import blocks until it
-returns and an async export runs to completion, so Lean cannot yield or run concurrently.
-A Lean async export therefore cannot be paired with a C runner that expects a pending
-subtask (`simple-yield`, `simple-pending-import` only have Lean runners).
+bound synchronously by default (the generator forces `--sync=all`): an async import blocks
+until it returns and an async export runs to completion, so Lean cannot yield or run
+concurrently. A Lean async export therefore cannot be paired with a C runner that expects a
+pending subtask (`simple-yield`, `simple-pending-import` only have Lean runners).
+
+With `--async-imports` async imports are instead lowered async (except those listed with
+`--sync`): the Lean function starts the call and returns a `Subtask α`, while exports remain
+sync-lifted. `Subtask.state`, `handle`, `update`, `cancel`, `result` and `drop` mirror the
+component-model subtask intrinsics. Join `Subtask.handle` to a `WaitableSet` to wait for
+`WaitEvent.subtask`, record its `code` with `Subtask.update`, and once the state is `returned`
+read the value with `Subtask.result` (once). A subtask must be dropped after it has finished.
 
 Imported resources are a `structure` wrapping the handle; constructors, methods
 and static functions are `@[extern]` declarations in its namespace (`Foo.new`,
@@ -70,7 +77,7 @@ status count is always 0 and a reader dropped after a full read makes the write 
 writer that never wrote, so those are tested across components.
 
 Not yet supported (the generator reports an error): fixed-length lists, error-context,
-and async-lowered imports or concurrent exports.
+and concurrent (callback-style) exports.
 
 Building a wasm component additionally needs a wasm build of the Lean runtime,
 which no official toolchain provides yet. A spike showed that Lean 4.36's
@@ -83,6 +90,8 @@ port in [`tests/vcpkg`](tests/vcpkg/README.md), when it is installed,
 every synchronous runtime test under `tests/runtime` that has a C runner (accessors, demo,
 flavorful, lists, many-arguments, map, numbers, records, resource-borrow, strings and variants)
 has a Lean implementation (`test.lean`) and a Lean runner (`runner.lean`), and passes in all four
-runner/test pairings with C under Wasmtime (accessors need Wasmtime 51 or later). The async
-tests are not covered. `tests/native/run.sh` exercises the
+runner/test pairings with C under Wasmtime (accessors need Wasmtime 51 or later). Of the async
+tests, `simple-stream`, `simple-stream-payload`, `pending-import`, `cancel-import`,
+`future-cancel-read` and `future-cancel-write` have Lean runners paired with the C tests, and
+`async-import-values` pairs Lean with Lean. `tests/native/run.sh` exercises the
 bridge natively against a mock implementation of the imports.

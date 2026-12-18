@@ -44,6 +44,13 @@ pub struct Opts {
     #[cfg_attr(feature = "clap", arg(long, value_name = "NAME"))]
     pub lean_namespace: Option<String>,
 
+    /// Bind async imports with the async lowering: the Lean function starts
+    /// the call and returns a `Subtask`, whose result is retrieved once the
+    /// call has returned. Imports listed with `--sync` are still bound
+    /// blocking. Async exports are always lifted synchronously.
+    #[cfg_attr(feature = "clap", arg(long))]
+    pub async_imports: bool,
+
     #[cfg_attr(feature = "clap", clap(flatten))]
     pub c: wit_bindgen_c::Opts,
 }
@@ -58,8 +65,11 @@ impl Opts {
         opts.c.no_sig_flattening = true;
         // Lean code is not suspendable, so async functions are lifted and
         // lowered synchronously: an async import blocks until it returns and
-        // an async export runs to completion.
-        opts.c.async_.push("all");
+        // an async export runs to completion. Imports are only lowered async
+        // on request, and exports are made sync once the world is known.
+        if !opts.async_imports {
+            opts.c.async_.push("all");
+        }
         Box::new(Lean {
             c: opts.c.build_generator(),
             opts,
@@ -108,6 +118,8 @@ pub(crate) struct FuncRef<'a> {
     pub key: Option<&'a WorldKey>,
     pub iface: Option<InterfaceId>,
     pub func: &'a Function,
+    /// Whether this is an import bound with the async lowering.
+    pub async_lowered: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -190,6 +202,8 @@ impl<'a> Ctx<'a> {
                         key: None,
                         iface: None,
                         func,
+                        async_lowered: in_import
+                            && self.c.is_async_import(self.resolve, None, func),
                     }),
                     WorldItem::Interface { id, .. } => {
                         for (_, func) in self.resolve.interfaces[*id].functions.iter() {
@@ -198,6 +212,8 @@ impl<'a> Ctx<'a> {
                                 key: Some(key),
                                 iface: Some(*id),
                                 func,
+                                async_lowered: in_import
+                                    && self.c.is_async_import(self.resolve, Some(key), func),
                             });
                         }
                     }
@@ -206,6 +222,11 @@ impl<'a> Ctx<'a> {
             }
         }
         funcs
+    }
+
+    /// Whether the world has imports bound with the async lowering.
+    pub fn has_async_imports(&self) -> bool {
+        self.funcs().iter().any(|f| f.async_lowered)
     }
 
     /// Name of the C function for `f`, as chosen by the C generator.
@@ -265,6 +286,26 @@ impl WorldGenerator for Lean {
     fn preprocess(&mut self, resolve: &Resolve, world: WorldId) -> Result<()> {
         if self.opts.c.string_encoding != StringEncoding::UTF8 {
             bail!("the Lean generator only supports UTF-8 strings");
+        }
+        if self.opts.async_imports {
+            let name = |key: Option<&WorldKey>, func: &Function| match key {
+                Some(key) => format!("{}#{}", resolve.name_world_key(key), func.name),
+                None => func.name.clone(),
+            };
+            for (key, item) in resolve.worlds[world].exports.iter() {
+                match item {
+                    WorldItem::Function(func) => {
+                        self.c.push_sync(&format!("export:{}", name(None, func)))
+                    }
+                    WorldItem::Interface { id, .. } => {
+                        for func in resolve.interfaces[*id].functions.values() {
+                            self.c
+                                .push_sync(&format!("export:{}", name(Some(key), func)));
+                        }
+                    }
+                    WorldItem::Type { .. } => {}
+                }
+            }
         }
         self.c.preprocess(resolve, world)
     }
