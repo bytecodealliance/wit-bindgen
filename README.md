@@ -391,17 +391,29 @@ This relies on wasi-SDK for guest compilation.
 
 ### Guest: MoonBit
 
-MoonBit can be compiled to WebAssembly using [its toolchain](https://moonbitlang.com/download):
+Generate the bindings for the WIT package in `wit/`:
 
 ```sh
-moon build --target wasm # --debug to keep symbols
+wit-bindgen moonbit wit
 ```
 
-The generated core wasm will be found under `target/wasm/release/build/gen/gen.wasm` by default. Then you can use `wasm-tools` to componentize the module:
+Each export package contains a generated `ffi.mbt` with the types, `declare`
+signatures and ABI wrappers. Implement the declared functions in a separate
+`.mbt` file in the same package. For example, a WIT `u32` parameter maps to
+`UInt32`, and an `s32` parameter maps to `Int32`.
 
-```
-wasm-tools component embed wit target/wasm/release/build/gen/gen.wasm -o target/gen.wasm
-wasm-tools component new target/gen.wasm -o target/gen.component.wasm
+When upgrading an existing project, remove the old generated `top.mbt` from
+each **export** package under `gen/interface/` and `gen/world/` to avoid
+duplicate declarations. Keep your handwritten implementations and the
+`top.mbt` files in import packages.
+
+Compile with the [MoonBit toolchain](https://moonbitlang.com/download)
+and package the core Wasm module using `wasm-tools`:
+
+```sh
+moon build --release
+wasm-tools component embed wit _build/wasm/release/build/gen/gen.wasm --encoding utf16 -o _build/gen.wasm
+wasm-tools component new _build/gen.wasm -o _build/gen.component.wasm
 ```
 
 You may use `--gen-dir` to specify which package should be responsible for the exportation. The default is `gen` as mentioned above.
@@ -411,7 +423,13 @@ Generated projects use `moon.mod` and `moon.pkg`, with WebAssembly export names
 specified by `#export_name` annotations in the export package.
 
 When using `wit-bindgen moonbit`, you may use `--derive-debug` or `--derive-eq` to generate `#derive(Debug)` or `#derive(Eq)` annotations for types without future or stream fields.
-You may also use `--derive-error`, which will make types containing `Error` as error types in MoonBit.
+With `--derive-error`, a WIT variant such as `computation-error` becomes a MoonBit
+`suberror`. A WIT `result<u32, computation-error>` still maps to
+`Result[UInt32, ComputationError]`. Call `.unwrap_or_error()` to raise the
+error in MoonBit.
+
+Use `--ignore-stub` to preserve existing export interface and world package
+manifests and `moon.mod` when regenerating bindings.
 
 #### MoonBit ABI compatibility
 
@@ -425,9 +443,6 @@ Regenerate MoonBit bindings with a `wit-bindgen` version that matches the
 MoonBit toolchain ABI layout. If old generated bindings or an older MoonBit
 toolchain are mixed with new bindings, components may still compile but fail at
 runtime with corrupted strings/bytes or traps.
-
-You will find the files to be modified with the name `**/stub.mbt`.
-To avoid touching the files during regeneration (including `moon.pkg` or `moon.mod`) you may use `--ignore-stub`.
 
 /!\ MoonBit is still evolving, so please check out the [Weekly Updates](https://www.moonbitlang.com/weekly-updates/) for any breaking changes or deprecations.
 

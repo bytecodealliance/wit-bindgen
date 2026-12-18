@@ -190,8 +190,8 @@ impl PkgResolver {
         match ty {
             Type::Bool => "Bool".into(),
             Type::U8 => "Byte".into(),
-            Type::S32 | Type::S8 | Type::S16 => "Int".into(),
-            Type::U16 | Type::U32 => "UInt".into(),
+            Type::S32 | Type::S8 | Type::S16 => "Int32".into(),
+            Type::U16 | Type::U32 => "UInt32".into(),
             Type::Char => "Char".into(),
             Type::U64 => "UInt64".into(),
             Type::S64 => "Int64".into(),
@@ -476,10 +476,10 @@ impl ToMoonBitTypeIdent for str {
     fn to_moonbit_type_ident(&self) -> String {
         // Escape MoonBit builtin types
         match self.to_upper_camel_case().as_str() {
-            type_name @ ("Bool" | "Byte" | "Int16" | "UInt16" | "Int" | "Int64" | "UInt"
-            | "UInt64" | "Float" | "Double" | "Error" | "Bytes" | "ReadonlyArray"
-            | "Array" | "FixedArray" | "Map" | "String" | "StringBuilder"
-            | "Option" | "Result" | "Char" | "Json") => {
+            type_name @ ("Bool" | "Byte" | "Int16" | "UInt16" | "Int" | "Int32" | "Int64"
+            | "UInt" | "UInt32" | "UInt64" | "Float" | "Double" | "Error"
+            | "Bytes" | "ReadonlyArray" | "Array" | "FixedArray" | "Map"
+            | "String" | "StringBuilder" | "Option" | "Result" | "Char" | "Json") => {
                 format!("{type_name}_")
             }
             type_name => type_name.to_owned(),

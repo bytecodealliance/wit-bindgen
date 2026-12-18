@@ -38,7 +38,7 @@ priv struct GroupDeferBlock(async () -> Unit nocancel)
 struct TaskGroup[X] {
   children : Set[Coroutine]
   parent : Coroutine
-  mut waiting : Int
+  mut waiting : Int32
   mut state : TaskGroupState
   mut result : X?
   group_defer : Array[GroupDeferBlock]

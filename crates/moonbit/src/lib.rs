@@ -30,9 +30,9 @@ mod ffi;
 mod pkg;
 
 // Assumptions:
-// - Data: u8 -> Byte, s8 | s16 | s32 -> Int, u16 | u32 -> UInt, s64 -> Int64, u64 -> UInt64, f32 | f64 -> Double, address -> Int
+// - Data: u8 -> Byte, s8 | s16 | s32 -> Int32, u16 | u32 -> UInt32, s64 -> Int64, u64 -> UInt64, f32 | f64 -> Double, address -> Int32
 // - Encoding: UTF16
-// - Lift/Lower list<T>: T == Int/UInt/Int64/UInt64/Float/Double -> FixedArray[T], T == Byte -> Bytes, T == Char -> String
+// - Lift/Lower list<T>: T == Int32/UInt32/Int64/UInt64/Float/Double -> FixedArray[T], T == Byte -> Bytes, T == Char -> String
 // Organization:
 // - one package per interface (export and import are treated as different interfaces)
 // - ffi utils are under `./ffi`, and the project entrance (package as link target) is under `./gen`
@@ -49,7 +49,7 @@ pub struct Opts {
     #[cfg_attr(feature = "clap", clap(flatten))]
     pub derive: DeriveOpts,
 
-    /// Whether or not to generate stub files ; useful for update after WIT change
+    /// Skip moon.mod and the moon.pkg files for exported interfaces and world functions
     #[cfg_attr(feature = "clap", arg(long, default_value_t = false))]
     pub ignore_stub: bool,
 
@@ -150,6 +150,28 @@ impl MoonBit {
             ffi_imports: HashSet::new(),
             derive_opts,
             interface,
+        }
+    }
+
+    fn write_export_package(&self, files: &mut Files, name: &str, fragment: InterfaceFragment) {
+        let directory = name.replace('.', "/");
+        let mut src = Source::default();
+        wit_bindgen_core::generated_preamble(&mut src, VERSION);
+        uwriteln!(src, "{}", fragment.src);
+        uwriteln!(src, "{}", fragment.ffi);
+        for builtin in fragment.builtins {
+            uwriteln!(src, "{}", builtin);
+        }
+        files.push(&format!("{directory}/ffi.mbt"), indent(&src).as_bytes());
+
+        if !self.opts.ignore_stub {
+            let mut moon_pkg = Source::default();
+            self.write_moon_pkg(
+                &mut moon_pkg,
+                self.pkg_resolver.package_import.get(name),
+                false,
+            );
+            files.push(&format!("{directory}/moon.pkg"), moon_pkg.as_bytes());
         }
     }
 
@@ -410,47 +432,15 @@ impl WorldGenerator for MoonBit {
 
         let fragment = r#gen.finish();
 
-        // Write files
+        if let Some(content) = &resolve.interfaces[id].docs.contents
+            && !content.is_empty()
         {
-            let directory = name.replace('.', "/");
-
-            // README
-            if let Some(content) = &resolve.interfaces[id].docs.contents
-                && !content.is_empty()
-            {
-                files.push(
-                    &format!("{}/README.md", name.replace(".", "/")),
-                    content.as_bytes(),
-                );
-            }
-            // Source
-            let mut src = Source::default();
-            wit_bindgen_core::generated_preamble(&mut src, VERSION);
-            uwriteln!(src, "{}", fragment.src);
-            files.push(&format!("{directory}/top.mbt"), indent(&src).as_bytes());
-
-            if !self.opts.ignore_stub {
-                // moon.pkg
-                let mut moon_pkg = Source::default();
-                self.write_moon_pkg(
-                    &mut moon_pkg,
-                    self.pkg_resolver.package_import.get(&name),
-                    false,
-                );
-                files.push(&format!("{directory}/moon.pkg"), moon_pkg.as_bytes());
-            }
-
-            // FFI
-            let mut ffi = Source::default();
-            wit_bindgen_core::generated_preamble(&mut ffi, VERSION);
-
-            uwriteln!(&mut ffi, "{}", fragment.ffi);
-            for b in fragment.builtins.iter() {
-                uwriteln!(ffi, "{}", b);
-            }
-            files.push(&format!("{directory}/ffi.mbt",), indent(&ffi).as_bytes());
+            files.push(
+                &format!("{}/README.md", name.replace('.', "/")),
+                content.as_bytes(),
+            );
         }
-
+        self.write_export_package(files, &name, fragment);
         Ok(())
     }
 
@@ -474,36 +464,7 @@ impl WorldGenerator for MoonBit {
 
         let fragment = r#gen.finish();
 
-        // Write files
-        {
-            let directory = name.replace('.', "/");
-            // Source
-            let mut src = Source::default();
-            wit_bindgen_core::generated_preamble(&mut src, VERSION);
-            uwriteln!(src, "{}", fragment.src);
-            files.push(&format!("{directory}/top.mbt"), indent(&src).as_bytes());
-
-            if !self.opts.ignore_stub {
-                // moon.pkg
-                let mut moon_pkg = Source::default();
-                self.write_moon_pkg(
-                    &mut moon_pkg,
-                    self.pkg_resolver.package_import.get(&name),
-                    false,
-                );
-                files.push(&format!("{directory}/moon.pkg"), moon_pkg.as_bytes());
-            }
-
-            // FFI
-            let mut export = Source::default();
-            wit_bindgen_core::generated_preamble(&mut export, VERSION);
-            uwriteln!(&mut export, "{}", fragment.ffi);
-            for b in fragment.builtins.iter() {
-                uwriteln!(&mut export, "{}", b);
-            }
-            files.push(&format!("{directory}/ffi.mbt",), indent(&export).as_bytes());
-        }
-
+        self.write_export_package(files, &name, fragment);
         Ok(())
     }
 
@@ -664,7 +625,7 @@ impl InterfaceGenerator<'_> {
         };
 
         let cleanup_list = if needs_cleanup_list {
-            "let cleanup_list : Array[Int] = []"
+            "let cleanup_list : Array[Int32] = []"
         } else {
             ""
         };
@@ -750,7 +711,7 @@ impl InterfaceGenerator<'_> {
         );
 
         let cleanup_list = if bindgen.needs_cleanup_list {
-            "let cleanup_list : Array[Int] = []"
+            "let cleanup_list : Array[Int32] = []"
         } else {
             ""
         };
@@ -982,9 +943,9 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
 
         let derives = self.emit_derives(false);
         let declaration = if self.derive_opts.derive_error && name.contains("Error") {
-            format!("suberror {name} {{ {name}(Int) }}")
+            format!("suberror {name} {{ {name}(Int32) }}")
         } else {
-            format!("struct {name}(Int)")
+            format!("struct {name}(Int32)")
         };
 
         uwrite!(
@@ -1020,7 +981,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 &mut self.ffi,
                 r#"
                 ///|
-                fn wasmImportResourceDrop{name}(resource : Int) = "{drop_module}" "{drop_name}"
+                fn wasmImportResourceDrop{name}(resource : Int32) = "{drop_module}" "{drop_name}"
                 "#,
             )
         } else {
@@ -1053,11 +1014,11 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 r#"
                 ///|
                 /// Creates a new resource with the given `rep` as its representation and returning the handle to this resource.
-                pub fn {name}::new(rep : Int) -> {name} {{
+                pub fn {name}::new(rep : Int32) -> {name} {{
                     {name}::{name}(wasmExportResourceNew{name}(rep))
                 }}
                 ///|
-                fn wasmExportResourceNew{name}(rep : Int) -> Int = "{new_module}" "{new_name}"
+                fn wasmExportResourceNew{name}(rep : Int32) -> Int32 = "{new_module}" "{new_name}"
 
                 ///|
                 /// Drops a resource handle.
@@ -1066,16 +1027,16 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                     wasmExportResourceDrop{name}(resource)
                 }}
                 ///|
-                fn wasmExportResourceDrop{name}(resource : Int) = "{drop_module}" "{drop_name}"
+                fn wasmExportResourceDrop{name}(resource : Int32) = "{drop_module}" "{drop_name}"
 
                 ///|
-                /// Gets the `Int` representation of the resource pointed to the given handle.
-                pub fn {name}::rep(self : Self) -> Int {{
+                /// Gets the `Int32` representation of the resource pointed to the given handle.
+                pub fn {name}::rep(self : Self) -> Int32 {{
                     let {name}(resource) = self
                     wasmExportResourceRep{name}(resource)
                 }}
                 ///|
-                fn wasmExportResourceRep{name}(resource : Int) -> Int = "{rep_module}" "{rep_name}"
+                fn wasmExportResourceRep{name}(resource : Int32) -> Int32 = "{rep_module}" "{rep_name}"
                 "#,
             );
 
@@ -1098,7 +1059,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 r#"
                 ///|
                 #doc(hidden)
-                pub fn {func_name}(handle : Int) -> Unit {{
+                pub fn {func_name}(handle : Int32) -> Unit {{
                     {name}::dtor({name}(handle))
                 }}
                 "#,
@@ -1117,7 +1078,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
                 ///|
                 #export_name({export_name:?})
                 #doc(hidden)
-                pub fn {func_name}(handle : Int) -> Unit {{
+                pub fn {func_name}(handle : Int32) -> Unit {{
                     {}{func_name}(handle)
                 }}
                 "#,
@@ -1136,7 +1097,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
 
         let ty = match flags.repr() {
             FlagsRepr::U8 => "Byte",
-            FlagsRepr::U16 | FlagsRepr::U32(1) => "UInt",
+            FlagsRepr::U16 | FlagsRepr::U32(1) => "UInt32",
             FlagsRepr::U32(2) => "UInt64",
             _ => unreachable!(), // https://github.com/WebAssembly/component-model/issues/370
         };
@@ -1212,7 +1173,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             ",
             match ty {
                 "Byte" => "b'\\x00'",
-                "UInt" => "0U",
+                "UInt32" => "0U",
                 "UInt64" => "0UL",
                 _ => unreachable!(),
             }
@@ -1318,7 +1279,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             self.src,
             "
             ///|
-            pub fn {name}::ordinal(self : {name}) -> Int {{
+            pub fn {name}::ordinal(self : {name}) -> Int32 {{
               match self {{
                 {cases}
               }}
@@ -1339,7 +1300,7 @@ impl<'a> wit_bindgen_core::InterfaceGenerator<'a> for InterfaceGenerator<'a> {
             self.src,
             "
             ///|
-            pub fn {name}::from(self : Int) -> {name} {{
+            pub fn {name}::from(self : Int32) -> {name} {{
               match self {{
                 {cases}
                 _ => panic()
@@ -1677,7 +1638,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             | Instruction::CoreF32FromF32 => results.push(operands[0].clone()),
 
             Instruction::CharFromI32 => {
-                results.push(format!("Int::unsafe_to_char({})", operands[0]))
+                results.push(format!("Int32::unsafe_to_char({})", operands[0]))
             }
             Instruction::I32FromChar => results.push(format!("({}).to_int()", operands[0])),
 
@@ -2917,7 +2878,7 @@ fn perform_cast(op: &str, cast: &Bitcast) -> String {
         Bitcast::F64ToI64 => {
             format!("({op}).reinterpret_as_int64()")
         }
-        Bitcast::LToI64 | Bitcast::PToP64 | Bitcast::I32ToI64 => format!("Int::to_int64({op})"),
+        Bitcast::LToI64 | Bitcast::PToP64 | Bitcast::I32ToI64 => format!("Int32::to_int64({op})"),
         Bitcast::I64ToL | Bitcast::P64ToP | Bitcast::I64ToI32 => format!("Int64::to_int({op})"),
         Bitcast::I64ToP64
         | Bitcast::P64ToI64
@@ -2938,13 +2899,13 @@ fn perform_cast(op: &str, cast: &Bitcast) -> String {
 
 fn wasm_type(ty: WasmType) -> &'static str {
     match ty {
-        WasmType::I32 => "Int",
+        WasmType::I32 => "Int32",
         WasmType::I64 => "Int64",
         WasmType::F32 => "Float",
         WasmType::F64 => "Double",
-        WasmType::Pointer => "Int",
+        WasmType::Pointer => "Int32",
         WasmType::PointerOrI64 => "Int64",
-        WasmType::Length => "Int",
+        WasmType::Length => "Int32",
     }
 }
 
@@ -3291,7 +3252,7 @@ mod tests {
         );
 
         let source = file(&files, "interface/a/b/types/top.mbt");
-        assert!(source.contains("@async-core.Future[UInt]"), "{source}");
+        assert!(source.contains("@async-core.Future[UInt32]"), "{source}");
         let package = file(&files, "interface/a/b/types/moon.pkg");
         assert!(
             package.contains("supported_targets = \"wasm\""),
@@ -3345,13 +3306,13 @@ mod tests {
         let source = file(&files, "interface/a/b/types/top.mbt");
         assert!(
             source.contains(
-                "///|\n#derive(Debug, Eq)\npub(all) struct Plain {\n      value : UInt\n}"
+                "///|\n#derive(Debug, Eq)\npub(all) struct Plain {\n      value : UInt32\n}"
             ),
             "{source}"
         );
         assert!(
             source.contains(
-                "///|\npub(all) struct Nested {\n      value : @async-core.Future[UInt]?\n}"
+                "///|\npub(all) struct Nested {\n      value : @async-core.Future[UInt32]?\n}"
             ),
             "{source}"
         );
@@ -3360,6 +3321,59 @@ mod tests {
                 "///|\npub(all) enum Streamed {\n      None\n      Value(Array[@async-core.Stream[String]])\n}"
             ),
             "{source}"
+        );
+    }
+
+    #[test]
+    fn export_packages_keep_declarations_and_wrappers_together() {
+        let files = generate(
+            r#"
+            package a:b;
+            interface api {
+                record input { value: u32 }
+                read: func(x: input) -> result<u32, s32>;
+            }
+            world service {
+                export api;
+                export run: func();
+            }
+            "#,
+            "service",
+        );
+        for (package, name, wrapper) in [
+            ("gen/interface/a/b/api", "read", "wasmExportRead"),
+            ("gen/world/service", "run", "wasmExportRun"),
+        ] {
+            let ffi = file(&files, &format!("{package}/ffi.mbt"));
+            assert!(ffi.contains(&format!("declare pub fn {name}(")), "{ffi}");
+            assert!(ffi.contains(&format!("pub fn {wrapper}(")), "{ffi}");
+            assert!(!files.iter().any(|(p, _)| p == format!("{package}/top.mbt")));
+        }
+        let api = file(&files, "gen/interface/a/b/api/ffi.mbt");
+        assert!(api.contains("struct Input {"));
+        assert!(api.contains("read(x : Input) -> Result[UInt32, Int32]"));
+    }
+
+    #[test]
+    fn integer_bindings_distinguish_builtin_and_user_defined_types() {
+        let files = generate(
+            r#"
+            package a:b;
+            interface numbers {
+                record int32 { value: s32 }
+                record u-int32 { value: u32 }
+                convert: func(x: int32, y: u-int32) -> result<s32, u32>;
+            }
+            world client { import numbers; }
+            "#,
+            "client",
+        );
+        let api = file(&files, "interface/a/b/numbers/top.mbt");
+        assert!(api.contains("struct Int32_ {"), "{api}");
+        assert!(api.contains("struct UInt32_ {"), "{api}");
+        assert!(
+            api.contains("convert(x : Int32_, y : UInt32_) -> Result[Int32, UInt32]"),
+            "{api}"
         );
     }
 
@@ -3382,9 +3396,9 @@ mod tests {
         opts.derive.derive_error = true;
         let files = try_generate_with_opts(wit, "client", opts).unwrap();
         let api = file(&files, "interface/a/b/api/top.mbt");
-        assert!(api.contains("pub fn read() -> Result[UInt, ErrorCode]"));
+        assert!(api.contains("pub fn read() -> Result[UInt32, ErrorCode]"));
         assert!(
-            api.contains("pub async fn later() -> @async-core.Future[Result[UInt, ErrorCode]]")
+            api.contains("pub async fn later() -> @async-core.Future[Result[UInt32, ErrorCode]]")
         );
         for (path, contents) in files.iter() {
             let text = std::str::from_utf8(contents).unwrap();
@@ -3418,7 +3432,7 @@ mod tests {
         let import = file(&files, "world/runner/import.mbt");
         assert!(import.contains("pub fn exchange("));
         assert!(import.contains("@async-core.Stream[Byte]"));
-        assert!(import.contains("@async-core.Future[UInt]"));
+        assert!(import.contains("@async-core.Future[UInt32]"));
         assert!(!import.contains("pub async fn exchange"));
         assert!(!import.contains("background_group"));
         let call = import.find("wasmImportExchange").unwrap();
@@ -3497,7 +3511,7 @@ mod tests {
             "runner",
         );
         let sink = file(&runtime, "async-core/async_trait.mbt");
-        assert!(sink.contains("write_window_size : Int"));
+        assert!(sink.contains("write_window_size : Int32"));
         assert!(sink.contains("data.length() < self.write_window_size"));
         assert!(sink.contains("FixedArray::from_array(data[:length])"));
         assert!(sink.contains("data[:length].to_fixedarray()"));
@@ -3515,14 +3529,13 @@ mod tests {
             "#,
             "service",
         );
-        let public = file(&files, "gen/world/service/top.mbt");
-        assert!(
-            public.contains(
-                "background_group : UInt, background_group0 : @async-core.TaskGroup[Unit]"
-            ),
-            "{public}"
-        );
         let wrapper = file(&files, "gen/world/service/ffi.mbt");
+        assert!(
+            wrapper.contains(
+                "background_group : UInt32, background_group0 : @async-core.TaskGroup[Unit]"
+            ),
+            "{wrapper}"
+        );
         assert!(
             wrapper.contains("with_task_group(async fn(background_group0)"),
             "{wrapper}"
@@ -3553,9 +3566,13 @@ mod tests {
             "service",
         );
 
-        let public = file(&files, "gen/interface/a/b/handler/top.mbt");
+        let wrapper = file(&files, "gen/interface/a/b/handler/ffi.mbt");
+        let public = wrapper
+            .lines()
+            .find(|line| line.starts_with("declare pub async fn handle("))
+            .unwrap();
         assert!(public.contains("input : @async-core.Stream[Byte]"));
-        assert!(public.contains("ready : @async-core.Future[UInt]"));
+        assert!(public.contains("ready : @async-core.Future[UInt32]"));
         assert!(public.contains("background_group : @async-core.TaskGroup[Unit]"));
         for internal_name in [
             "CMFuture",
@@ -3568,7 +3585,6 @@ mod tests {
             assert!(!public.contains(internal_name));
         }
 
-        let wrapper = file(&files, "gen/interface/a/b/handler/ffi.mbt");
         assert!(wrapper.contains("with_task_group(async fn(background_group)"));
         let root_wrapper = file(&files, "gen/ffi.mbt");
         for ffi in [wrapper, root_wrapper] {
@@ -3770,7 +3786,7 @@ mod tests {
             "client",
         );
         let top = file(&files, "interface/test/fixed-array/api/top.mbt");
-        assert!(top.contains("FixedArray[UInt]"), "{top}");
+        assert!(top.contains("FixedArray[UInt32]"), "{top}");
         assert!(top.contains(".length() != 2"), "{top}");
         assert!(top.contains(".length() != 20"), "{top}");
 
