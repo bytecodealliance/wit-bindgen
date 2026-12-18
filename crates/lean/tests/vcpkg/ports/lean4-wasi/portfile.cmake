@@ -8,7 +8,8 @@ vcpkg_from_github(
     REF "v${VERSION}"
     SHA512 a02181667a2bfd90ce91878cc2095d748e3d6bbf35ad314496c2268f43a5428bfbc97bd586261b86b28a3309af08b40e0a0b9cad5d3e51f2336c8cacd7126e79
     HEAD_REF master
-    PATCHES "${RUNTIME_RECIPE}/lean-wasi.patch"
+    PATCHES "${RUNTIME_RECIPE}/lean-wasi.patch" "${RUNTIME_RECIPE}/erased-world.patch"
+            "${RUNTIME_RECIPE}/wasi-interpreter.patch"
 )
 
 if(TARGET_TRIPLET MATCHES "wasip3")
@@ -28,11 +29,17 @@ vcpkg_cmake_configure(
 vcpkg_cmake_build(TARGET leanrt LOGFILE_BASE build-leanrt)
 vcpkg_cmake_build(TARGET leanInit LOGFILE_BASE build-leanInit)
 vcpkg_cmake_build(TARGET leanStd LOGFILE_BASE build-leanStd)
+vcpkg_cmake_build(TARGET leanCore LOGFILE_BASE build-leanCore)
+vcpkg_cmake_build(TARGET leanJson LOGFILE_BASE build-leanJson)
+vcpkg_cmake_build(TARGET leanCpp LOGFILE_BASE build-leanCpp)
 
-# include/lean/*.h and lib/lib{leanrt,leanInit,leanStd}.a
+# Install all runtime, standard-library, and compiler archives.
 file(INSTALL "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanrt.a"
              "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanInit.a"
              "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanStd.a"
+             "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanCore.a"
+             "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanJson.a"
+             "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/lib/libleanCpp.a"
      DESTINATION "${CURRENT_PACKAGES_DIR}/lib")
 file(INSTALL "${SOURCE_PATH}/src/include/lean" DESTINATION "${CURRENT_PACKAGES_DIR}/include")
 file(GLOB generated_headers "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/include/lean/*.h")
