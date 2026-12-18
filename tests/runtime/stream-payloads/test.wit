@@ -1,0 +1,35 @@
+//@ async = true
+package my:test;
+
+interface i {
+  record entry {
+    name: string,
+    values: list<u32>,
+  }
+
+  take-string: func(x: stream<string>);
+  take-entry: func(x: stream<entry>);
+  future-option: func(x: future<option<string>>);
+  take-unit: func(x: stream);
+  take-u8: func(x: stream<u8>);
+  take-s16: func(x: stream<s16>);
+  take-u32: func(x: stream<u32>);
+  take-s64: func(x: stream<s64>);
+  take-f32: func(x: stream<f32>);
+  take-f64: func(x: stream<f64>);
+  take-bool: func(x: stream<bool>);
+  future-unit: func(x: future);
+  future-u8: func(x: future<u8>);
+  future-f64: func(x: future<f64>);
+  future-char: func(x: future<char>);
+}
+
+world test {
+  export i;
+}
+
+world runner {
+  import i;
+
+  export run: async func();
+}

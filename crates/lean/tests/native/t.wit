@@ -1,0 +1,34 @@
+package test:lt;
+interface i {
+  record pt { x: u32, y: s8, name: string }
+  variant v { a, b(u64), c(string), d(pt) }
+  enum col { r, g, b }
+  flags fl { f0, f1, f2 }
+  echo: func(p: pt, v: v, c: col, f: fl, l: list<string>, o: option<u16>, r: result<u32, string>, t: tuple<u8,string,f64>, b: list<u8>) -> pt;
+  num: func(a: s64, b: f32, c: char, d: bool) -> f64;
+  mp: func(m: map<string, u32>) -> map<u32, string>;
+}
+interface ri {
+  resource cnt {
+    constructor(start: u32);
+    bump: func(by: u32) -> u32;
+    make: static func(n: u32) -> cnt;
+  }
+  twice: func(c: borrow<cnt>) -> u32;
+}
+interface re {
+  resource acc {
+    constructor(start: u32);
+    add: func(n: u32) -> u32;
+  }
+  mk: func(n: u32) -> acc;
+  peek: func(a: borrow<acc>) -> u32;
+  consume: func(a: acc) -> u32;
+}
+world w {
+  import i;
+  export i;
+  import ri;
+  export re;
+  export hello: func() -> string;
+}
