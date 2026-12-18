@@ -17,6 +17,7 @@
 mod abi;
 mod async_;
 mod bridge;
+mod error_context;
 mod lean_gen;
 mod names;
 mod repr;

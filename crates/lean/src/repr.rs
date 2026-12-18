@@ -86,6 +86,8 @@ pub enum Kind<'a> {
     Future,
     /// The reader end of a stream.
     Stream,
+    /// A handle to an error-context.
+    ErrorContext,
     Unsupported(&'static str),
 }
 
@@ -104,7 +106,7 @@ pub fn kind_of<'a>(resolve: &'a Resolve, ty: &Type) -> Kind<'a> {
         Type::F64 => Kind::F64,
         Type::Char => Kind::Char,
         Type::String => Kind::String,
-        Type::ErrorContext => Kind::Unsupported("error-context"),
+        Type::ErrorContext => Kind::ErrorContext,
         Type::Id(id) => match &resolve.types[*id].kind {
             TypeDefKind::Type(t) => kind_of(resolve, t),
             TypeDefKind::Record(r) => Kind::Record(r),
@@ -181,7 +183,7 @@ pub fn repr_of(resolve: &Resolve, ty: &Type) -> Repr {
         | Kind::List(_)
         | Kind::FixedList(..)
         | Kind::Map(..) => Repr::Obj,
-        Kind::Future | Kind::Stream => Repr::U32,
+        Kind::Future | Kind::Stream | Kind::ErrorContext => Repr::U32,
         Kind::Unsupported(_) => Repr::Obj,
         Kind::Own(r) | Kind::Borrow(r) => {
             if is_exported_resource(r) {

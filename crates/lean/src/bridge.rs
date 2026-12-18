@@ -109,6 +109,7 @@ static void wl_init(void) {{
     out.push_str(&b.defs);
     out.push_str(&async_);
     out.push_str(&crate::threading::bridge(b.ctx));
+    out.push_str(&crate::error_context::bridge(b.ctx));
     out.push_str("\n// Functions\n");
     out.push_str(&funcs);
     Ok((out, b.certificates.emit()?))
@@ -143,7 +144,9 @@ impl<'a, 'b> Bridge<'a, 'b> {
             Type::F32 => "float".into(),
             Type::F64 => "double".into(),
             Type::String => format!("{}_string_t", heck_snake(self.ctx.c.world_name())),
-            Type::ErrorContext => bail!("error-context is not supported"),
+            Type::ErrorContext => {
+                format!("{}_error_context_t", heck_snake(self.ctx.c.world_name()))
+            }
             Type::Id(id) => match kind_of(self.resolve(), ty) {
                 Kind::Own(r) | Kind::Borrow(r) => {
                     let own = matches!(kind_of(self.resolve(), ty), Kind::Own(_));
@@ -326,7 +329,7 @@ lean_object *{sym}(uint32_t h) {{
                     format!("wl_borrow_{prefix}({lv})")
                 }
             }
-            Kind::Future | Kind::Stream => format!("((uint32_t) ({lv}))"),
+            Kind::Future | Kind::Stream | Kind::ErrorContext => format!("((uint32_t) ({lv}))"),
             Kind::Unsupported(what) => bail!("{what} are not supported"),
             _ => {
                 let cname = self.converters(imp, ty)?;
@@ -380,7 +383,7 @@ lean_object *{sym}(uint32_t h) {{
                     )
                 }
             }
-            Kind::Future | Kind::Stream => {
+            Kind::Future | Kind::Stream | Kind::ErrorContext => {
                 format!("{dst} = ({}) ({lean});", self.ctype(imp, ty)?)
             }
             Kind::Unsupported(what) => bail!("{what} are not supported"),
