@@ -8,7 +8,8 @@ use std::process::Command;
 ///
 /// Verification checks that the generated Lean module elaborates and that the
 /// generated C bridge compiles against the headers of the installed Lean
-/// toolchain. It is skipped when `lean` is not installed. Building runnable
+/// toolchain, using wasi-sdk when configured and the host C compiler otherwise.
+/// It is skipped when `lean` is not installed. Building runnable
 /// components needs a wasm build of the Lean runtime: build the vcpkg port in
 /// `crates/lean/tests/vcpkg`, which is found automatically, set
 /// `WASI_SDK_PATH` to wasi-sdk and optionally `WASM_OPT` to Binaryen's
@@ -131,7 +132,16 @@ impl LanguageMethods for Lean {
         let mut cs = Vec::new();
         find_files(verify.bindings_dir, "c", &mut cs);
         for c in cs {
-            let mut cmd = Command::new("cc");
+            let mut cmd = if let Some(sdk) = &runner.opts.c.wasi_sdk_path {
+                let mut cmd = Command::new(sdk.join("bin/clang"));
+                cmd.arg(format!("--target={}", runner.opts.c.c_target));
+                cmd
+            } else {
+                if cfg!(windows) {
+                    bail!("`WASI_SDK_PATH` is required to verify Lean C bindings on Windows");
+                }
+                Command::new("cc")
+            };
             cmd.arg("-fsyntax-only")
                 .arg("-Wall")
                 .arg("-I")
@@ -215,7 +225,7 @@ fn build_component(runner: &Runner, compile: &Compile<'_>, runtime: &Path) -> Re
     cmd.current_dir(&work)
         .env(
             "LEAN_PATH",
-            format!("{}:{}", lean_lib.display(), work.join("lib").display()),
+            std::env::join_paths([&lean_lib, &work.join("lib")])?,
         )
         .arg("-c")
         .arg("Main.c")
