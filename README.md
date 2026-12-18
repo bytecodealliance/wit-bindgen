@@ -389,6 +389,19 @@ WIT types.
 
 This relies on wasi-SDK for guest compilation.
 
+### Guest: Lean 4
+
+Lean compiles to C, so the Lean generator reuses the C generator and adds a
+Lean module plus a C bridge:
+
+```sh
+wit-bindgen lean --world foo --init-module Main ./wit
+```
+
+See [crates/lean/README.md](crates/lean/README.md) for the type mapping and
+current limitations (no async yet; a wasm build of the Lean
+runtime is needed to produce components).
+
 ### Guest: MoonBit
 
 MoonBit can be compiled to WebAssembly using [its toolchain](https://moonbitlang.com/download):
