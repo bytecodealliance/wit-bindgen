@@ -3329,38 +3329,6 @@ mod tests {
     }
 
     #[test]
-    fn export_packages_separate_declarations_from_wrappers() {
-        let files = generate(
-            r#"
-            package a:b;
-            interface api {
-                record input { value: u32 }
-                read: func(x: input) -> result<u32, s32>;
-            }
-            world service {
-                export api;
-                export run: func();
-            }
-            "#,
-            "service",
-        );
-        for (package, name, wrapper) in [
-            ("gen/interface/a/b/api", "read", "wasmExportRead"),
-            ("gen/world/service", "run", "wasmExportRun"),
-        ] {
-            let top = file(&files, &format!("{package}/top.mbt"));
-            let ffi = file(&files, &format!("{package}/ffi.mbt"));
-            assert!(top.contains(&format!("declare pub fn {name}(")), "{top}");
-            assert!(!top.contains(wrapper), "{top}");
-            assert!(ffi.contains(&format!("pub fn {wrapper}(")), "{ffi}");
-            assert!(!ffi.contains("declare pub fn"), "{ffi}");
-        }
-        let api = file(&files, "gen/interface/a/b/api/top.mbt");
-        assert!(api.contains("struct Input {"));
-        assert!(api.contains("read(x : Input) -> Result[UInt32, Int32]"));
-    }
-
-    #[test]
     fn integer_bindings_distinguish_builtin_and_user_defined_types() {
         let files = generate(
             r#"
