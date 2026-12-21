@@ -158,11 +158,15 @@ impl MoonBit {
         let mut src = Source::default();
         wit_bindgen_core::generated_preamble(&mut src, VERSION);
         uwriteln!(src, "{}", fragment.src);
-        uwriteln!(src, "{}", fragment.ffi);
+        files.push(&format!("{directory}/top.mbt"), indent(&src).as_bytes());
+
+        let mut ffi = Source::default();
+        wit_bindgen_core::generated_preamble(&mut ffi, VERSION);
+        uwriteln!(ffi, "{}", fragment.ffi);
         for builtin in fragment.builtins {
-            uwriteln!(src, "{}", builtin);
+            uwriteln!(ffi, "{}", builtin);
         }
-        files.push(&format!("{directory}/ffi.mbt"), indent(&src).as_bytes());
+        files.push(&format!("{directory}/ffi.mbt"), indent(&ffi).as_bytes());
 
         if !self.opts.ignore_stub {
             let mut moon_pkg = Source::default();
@@ -3325,7 +3329,7 @@ mod tests {
     }
 
     #[test]
-    fn export_packages_keep_declarations_and_wrappers_together() {
+    fn export_packages_separate_declarations_from_wrappers() {
         let files = generate(
             r#"
             package a:b;
@@ -3344,12 +3348,14 @@ mod tests {
             ("gen/interface/a/b/api", "read", "wasmExportRead"),
             ("gen/world/service", "run", "wasmExportRun"),
         ] {
+            let top = file(&files, &format!("{package}/top.mbt"));
             let ffi = file(&files, &format!("{package}/ffi.mbt"));
-            assert!(ffi.contains(&format!("declare pub fn {name}(")), "{ffi}");
+            assert!(top.contains(&format!("declare pub fn {name}(")), "{top}");
+            assert!(!top.contains(wrapper), "{top}");
             assert!(ffi.contains(&format!("pub fn {wrapper}(")), "{ffi}");
-            assert!(!files.iter().any(|(p, _)| p == format!("{package}/top.mbt")));
+            assert!(!ffi.contains("declare pub fn"), "{ffi}");
         }
-        let api = file(&files, "gen/interface/a/b/api/ffi.mbt");
+        let api = file(&files, "gen/interface/a/b/api/top.mbt");
         assert!(api.contains("struct Input {"));
         assert!(api.contains("read(x : Input) -> Result[UInt32, Int32]"));
     }
@@ -3529,13 +3535,14 @@ mod tests {
             "#,
             "service",
         );
-        let wrapper = file(&files, "gen/world/service/ffi.mbt");
+        let public = file(&files, "gen/world/service/top.mbt");
         assert!(
-            wrapper.contains(
+            public.contains(
                 "background_group : UInt32, background_group0 : @async-core.TaskGroup[Unit]"
             ),
-            "{wrapper}"
+            "{public}"
         );
+        let wrapper = file(&files, "gen/world/service/ffi.mbt");
         assert!(
             wrapper.contains("with_task_group(async fn(background_group0)"),
             "{wrapper}"
@@ -3566,11 +3573,7 @@ mod tests {
             "service",
         );
 
-        let wrapper = file(&files, "gen/interface/a/b/handler/ffi.mbt");
-        let public = wrapper
-            .lines()
-            .find(|line| line.starts_with("declare pub async fn handle("))
-            .unwrap();
+        let public = file(&files, "gen/interface/a/b/handler/top.mbt");
         assert!(public.contains("input : @async-core.Stream[Byte]"));
         assert!(public.contains("ready : @async-core.Future[UInt32]"));
         assert!(public.contains("background_group : @async-core.TaskGroup[Unit]"));
@@ -3585,6 +3588,7 @@ mod tests {
             assert!(!public.contains(internal_name));
         }
 
+        let wrapper = file(&files, "gen/interface/a/b/handler/ffi.mbt");
         assert!(wrapper.contains("with_task_group(async fn(background_group)"));
         let root_wrapper = file(&files, "gen/ffi.mbt");
         for ffi in [wrapper, root_wrapper] {

@@ -397,15 +397,10 @@ Generate the bindings for the WIT package in `wit/`:
 wit-bindgen moonbit wit
 ```
 
-Each export package contains a generated `ffi.mbt` with the types, `declare`
-signatures and ABI wrappers. Implement the declared functions in a separate
-`.mbt` file in the same package. For example, a WIT `u32` parameter maps to
-`UInt32`, and an `s32` parameter maps to `Int32`.
-
-When upgrading an existing project, remove the old generated `top.mbt` from
-each **export** package under `gen/interface/` and `gen/world/` to avoid
-duplicate declarations. Keep your handwritten implementations and the
-`top.mbt` files in import packages.
+In each export package, `top.mbt` contains the generated types and `declare`
+signatures, and `ffi.mbt` contains the ABI wrappers. Implement the declared
+functions in a separate `.mbt` file in the same package. For example, a WIT
+`u32` parameter maps to `UInt32`, and an `s32` parameter maps to `Int32`.
 
 Compile with the [MoonBit toolchain](https://moonbitlang.com/download)
 and package the core Wasm module using `wasm-tools`:
