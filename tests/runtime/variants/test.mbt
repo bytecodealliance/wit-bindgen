@@ -7,7 +7,7 @@ pub fn roundtrip_option(a : Float?) -> Byte? {
 }
 
 ///|
-pub fn roundtrip_result(a : Result[UInt, Float]) -> Result[Double, Byte] {
+pub fn roundtrip_result(a : Result[UInt32, Float]) -> Result[Double, Byte] {
   match a {
     Ok(u) => Ok(u.to_double())
     Err(f) => Err(f.to_int().to_byte())
@@ -35,7 +35,7 @@ pub fn variant_zeros(a : (Z1, Z2, Z3, Z4)) -> (Z1, Z2, Z3, Z4) {
 }
 
 ///|
-pub fn variant_typedefs(a : UInt?, b : Bool, c : Result[UInt, Unit]) -> Unit {
+pub fn variant_typedefs(a : UInt32?, b : Bool, c : Result[UInt32, Unit]) -> Unit {
   guard! a is None
   guard! b is false
   guard! c is Err(_)

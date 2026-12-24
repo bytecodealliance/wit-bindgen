@@ -2,7 +2,7 @@
 //@ path = 'gen/interface/my/test/test-interface/stub.mbt'
 
 ///|
-let post_response_steps : Ref[UInt] = Ref(0)
+let post_response_steps : Ref[UInt32] = Ref(0)
 
 ///|
 fn record_post_response_step() -> Unit {
@@ -10,7 +10,7 @@ fn record_post_response_step() -> Unit {
 }
 
 ///|
-let background_steps : Ref[UInt] = Ref(0)
+let background_steps : Ref[UInt32] = Ref(0)
 
 ///|
 fn reset_background_work() -> Unit {
@@ -161,7 +161,7 @@ pub async fn make_response_post_work(
 }
 
 ///|
-pub fn post_response_count() -> UInt {
+pub fn post_response_count() -> UInt32 {
   post_response_steps.val
 }
 
@@ -207,7 +207,7 @@ pub async fn make_response_background(
 }
 
 ///|
-pub fn background_count() -> UInt {
+pub fn background_count() -> UInt32 {
   background_steps.val
 }
 
@@ -232,8 +232,8 @@ pub async fn delayed_leaf_future(
 ///|
 pub async fn local_future_drop_cleanup(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
-  let counts : Array[UInt] = [0]
+) -> UInt32 {
+  let counts : Array[UInt32] = [0]
   let f = @async-core.Future::ready_with_cleanup("owned", fn(_value) {
     counts[0] = counts[0] + 1
   })
@@ -255,7 +255,7 @@ pub async fn local_future_drop_cleanup(
 ///|
 pub async fn local_future_drop_resource_cleanup(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   let before = @leaf-interface.leaf_drop_count()
   let thing = @leaf-interface.LeafThing::leaf_thing("cleanup")
   let f = @async-core.Future::ready_with_cleanup(thing, fn(value) {
@@ -268,7 +268,7 @@ pub async fn local_future_drop_resource_cleanup(
 ///|
 pub async fn local_lazy_future_drop_resource_cleanup(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   let before = @leaf-interface.leaf_drop_count()
   let producer_ran = Ref(false)
   let thing = @leaf-interface.LeafThing::leaf_thing("lazy-future-cleanup")
@@ -289,7 +289,7 @@ pub async fn local_lazy_future_drop_resource_cleanup(
 ///|
 pub async fn local_stream_drop_resource_cleanup(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   let before = @leaf-interface.leaf_drop_count()
   let (stream, sink) = @async-core.Stream::new_with_cleanup(
     fn(value : @leaf-interface.LeafThing) { value.drop() },
@@ -314,7 +314,7 @@ pub async fn local_stream_drop_resource_cleanup(
 ///|
 pub async fn local_lazy_stream_drop_resource_cleanup(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   let before = @leaf-interface.leaf_drop_count()
   let producer_ran = Ref(false)
   let thing = @leaf-interface.LeafThing::leaf_thing("lazy-stream-cleanup")
@@ -337,7 +337,7 @@ pub async fn local_lazy_stream_drop_resource_cleanup(
 ///|
 pub async fn local_lazy_stream_partial_drop_resource_cleanup(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   let before = @leaf-interface.leaf_drop_count()
   let (producer_done, producer_done_promise) = @async-core.Future::new()
   let stream : @async-core.Stream[@leaf-interface.LeafThing] = @async-core.Stream::produce(
@@ -360,7 +360,7 @@ pub async fn local_lazy_stream_partial_drop_resource_cleanup(
 ///|
 pub async fn local_stream_cancelled_write_resource_cleanup(
   background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   let before = @leaf-interface.leaf_drop_count()
   let (stream, sink) = @async-core.Stream::new_with_cleanup(
     fn(value : @leaf-interface.LeafThing) { value.drop() },
@@ -488,7 +488,7 @@ pub async fn local_stream_rendezvous(
     capacity=1,
   )
   let writer = background_group.spawn(async fn() -> Bool {
-    let data : FixedArray[Int] = [42]
+    let data : FixedArray[Int32] = [42]
     phase.val = 1
     let signal : FixedArray[Unit] = [()]
     guard writer_started_sink.write_all(signal[:]) else { return false }
@@ -517,7 +517,7 @@ pub async fn local_stream_bounded_backpressure(
   let (write_blocked, write_blocked_sink) = @async-core.Stream::new(capacity=1)
   let writer = background_group.spawn(
     async fn() -> Bool {
-      let data : FixedArray[Int] = [1, 2, 3]
+      let data : FixedArray[Int32] = [1, 2, 3]
       phase.val = 1
       let first = sink.write(data[:])
       guard first == 2 else { return false }
@@ -574,8 +574,8 @@ pub async fn local_stream_cancelled_waiters(
   let (writer_started, writer_started_sink) = @async-core.Stream::new(
     capacity=1,
   )
-  let blocked_writer = background_group.spawn(async fn() -> Int {
-    let data : FixedArray[Int] = [1]
+  let blocked_writer = background_group.spawn(async fn() -> Int32 {
+    let data : FixedArray[Int32] = [1]
     let signal : FixedArray[Unit] = [()]
     guard writer_started_sink.write_all(signal[:]) else { return -1 }
     writer_started_sink.close()
@@ -592,7 +592,7 @@ pub async fn local_stream_cancelled_waiters(
     capacity=1,
   )
   let blocked_reader = background_group.spawn(
-    async fn() -> Int {
+    async fn() -> Int32 {
       let signal : FixedArray[Unit] = [()]
       guard reader_started_sink.write_all(signal[:]) else { return -1 }
       reader_started_sink.close()
@@ -611,8 +611,8 @@ pub async fn local_stream_cancelled_waiters(
   guard blocked_reader_result == -1 else { return false }
 
   let writer = background_group.spawn(
-    async fn() -> Int {
-      let data : FixedArray[Int] = [7]
+    async fn() -> Int32 {
+      let data : FixedArray[Int32] = [7]
       sink.write(data[:])
     },
     allow_failure=true,
@@ -626,7 +626,7 @@ pub async fn local_stream_cancelled_waiters(
     capacity=1,
   )
   let finishing_reader = background_group.spawn(
-    async fn() -> Int {
+    async fn() -> Int32 {
       let signal : FixedArray[Unit] = [()]
       guard finishing_reader_started_sink.write_all(signal[:]) else {
         return -1
@@ -642,7 +642,7 @@ pub async fn local_stream_cancelled_waiters(
   guard finishing_reader_started.read(1) is Some(signal) && signal.length() == 1 else {
     return false
   }
-  let data : FixedArray[Int] = [9]
+  let data : FixedArray[Int32] = [9]
   guard sink.write(data[:]) == 1 else { return false }
   finishing_reader.cancel()
   guard finishing_reader.wait() == 9 else { return false }
@@ -654,11 +654,11 @@ pub async fn local_stream_cancelled_waiters(
   let (close_writer_started, close_writer_started_sink) = @async-core.Stream::new(
     capacity=1,
   )
-  let close_writer = background_group.spawn(async fn() -> Int {
+  let close_writer = background_group.spawn(async fn() -> Int32 {
     let signal : FixedArray[Unit] = [()]
     guard close_writer_started_sink.write_all(signal[:]) else { return -1 }
     close_writer_started_sink.close()
-    let data : FixedArray[Int] = [11]
+    let data : FixedArray[Int32] = [11]
     closed_sink.write(data[:])
   })
   guard close_writer_started.read(1) is Some(signal) && signal.length() == 1 else {
@@ -673,11 +673,11 @@ pub async fn local_stream_cancelled_waiters(
   let (drop_writer_started, drop_writer_started_sink) = @async-core.Stream::new(
     capacity=1,
   )
-  let drop_writer = background_group.spawn(async fn() -> Int {
+  let drop_writer = background_group.spawn(async fn() -> Int32 {
     let signal : FixedArray[Unit] = [()]
     guard drop_writer_started_sink.write_all(signal[:]) else { return -1 }
     drop_writer_started_sink.close()
-    let data : FixedArray[Int] = [13]
+    let data : FixedArray[Int32] = [13]
     dropped_sink.write(data[:])
   })
   guard drop_writer_started.read(1) is Some(signal) && signal.length() == 1 else {
@@ -695,7 +695,7 @@ pub async fn local_stream_produce_read(
   let unstarted_cleanup_ran = Ref(false)
   let stream = @async-core.Stream::produce(
     async fn(sink) {
-      let data : FixedArray[Int] = [1, 2, 3]
+      let data : FixedArray[Int32] = [1, 2, 3]
       let _ = sink.write_all(data[:])
       sink.close()
     },

@@ -41,7 +41,7 @@ pub fn variant_error(_a : Float) -> Result[Float, E3] {
 }
 
 ///|
-pub fn empty_error(_a : UInt) -> Result[UInt, Unit] {
+pub fn empty_error(_a : UInt32) -> Result[UInt32, Unit] {
   if _a == 0 {
     Err(())
   } else if _a == 1 {
@@ -52,7 +52,7 @@ pub fn empty_error(_a : UInt) -> Result[UInt, Unit] {
 }
 
 ///|
-pub fn double_error(_a : UInt) -> Result[Result[Unit, String], String] {
+pub fn double_error(_a : UInt32) -> Result[Result[Unit, String], String] {
   if _a == 0 {
     Ok(Ok(()))
   } else if _a == 1 {
