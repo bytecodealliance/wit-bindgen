@@ -173,7 +173,7 @@ fn caseCount(comptime T: type) comptime_int {
     return switch (@typeInfo(T)) {
         .optional => 2,
         .@"union" => |u| u.field_types.len,
-        .@"enum" => |e| e.field_types.len,
+        .@"enum" => |e| e.field_names.len,
         else => unreachable,
     };
 }
@@ -388,7 +388,7 @@ pub fn lowerFlat(comptime T: type, value: T, slots: []u64) void {
             switch (value) {
                 inline else => |v, tag| {
                     slots[0] = @intFromEnum(tag);
-                    lowerFlat(u.fields[@intFromEnum(tag)].type, v, slots[1..]);
+                    lowerFlat(u.field_types[@intFromEnum(tag)], v, slots[1..]);
                 },
             }
         },
@@ -402,9 +402,9 @@ pub fn lowerFlat(comptime T: type, value: T, slots: []u64) void {
                 return;
             }
             var at: usize = 0;
-            inline for (s.fields) |f| {
-                lowerFlat(f.type, @field(value, f.name), slots[at..]);
-                at += comptime flatten(f.type).len;
+            inline for (s.field_types, 0..) |f, i| {
+                lowerFlat(f, @field(value, s.field_names[i]), slots[at..]);
+                at += comptime flatten(f).len;
             }
         },
         else => comptime unreachable,
@@ -439,8 +439,8 @@ pub fn liftFlat(comptime T: type, slots: []const u64) T {
         },
         .optional => |o| return if (slots[0] == 0) null else liftFlat(o.child, slots[1..]),
         .@"union" => |u| {
-            inline for (u.fields, 0..) |f, i| {
-                if (slots[0] == i) return @unionInit(T, f.name, liftFlat(f.type, slots[1..]));
+            inline for (u.field_types, 0..) |f, i| {
+                if (slots[0] == i) return @unionInit(T, u.field_names[i], liftFlat(f, slots[1..]));
             }
             unreachable;
         },
@@ -503,7 +503,7 @@ pub fn store(comptime T: type, value: T, ptr: [*]u8) void {
         .void => {},
         .bool => ptr[0] = @intFromBool(value),
         .int => |i| if (i.bits == 21) put(u32, ptr, value) else put(T, ptr, value),
-        .float => |f| put(std.meta.Int(.unsigned, f.bits), ptr, @bitCast(value)),
+        .float => |f| put(@Int(.unsigned, f.bits), ptr, @bitCast(value)),
         .pointer => |p| {
             var slots: [2]u64 = undefined;
             lowerSlice(p.child, value, &slots);
@@ -547,7 +547,7 @@ pub fn load(comptime T: type, ptr: [*]const u8) T {
         .void => return {},
         .bool => return ptr[0] != 0,
         .int => |i| return if (i.bits == 21) @truncate(get(u32, ptr)) else get(T, ptr),
-        .float => |f| return @bitCast(get(std.meta.Int(.unsigned, f.bits), ptr)),
+        .float => |f| return @bitCast(get(@Int(.unsigned, f.bits), ptr)),
         .pointer => |p| return liftSlice(p.child, get(u32, ptr), get(u32, ptr + 4)),
         .array => |a| {
             var out: T = undefined;
@@ -565,9 +565,9 @@ pub fn load(comptime T: type, ptr: [*]const u8) T {
         },
         .optional => |o| return if (ptr[0] == 0) null else load(o.child, ptr + payloadOffset(T)),
         .@"union" => |u| {
-            const tag = get(Discriminant(u.fields.len), ptr);
-            inline for (u.fields, 0..) |f, i| {
-                if (tag == i) return @unionInit(T, f.name, load(f.type, ptr + payloadOffset(T)));
+            const tag = get(Discriminant(u.field_types.len), ptr);
+            inline for (u.field_types, 0..) |f, i| {
+                if (tag == i) return @unionInit(T, u.field_names[i], load(f, ptr + payloadOffset(T)));
             }
             unreachable;
         },
@@ -617,9 +617,9 @@ fn checkSignature(comptime Func: type, comptime Args: type, comptime Ret: type) 
     if (ret.len > 1) expected = expected ++ [1]Core{.i32};
     const expected_ret = if (ret.len == 1) CoreType(ret[0]) else void;
 
-    var ok = info.params.len == expected.len and info.return_type.? == expected_ret;
-    if (ok) for (info.params, expected) |p, e| {
-        if (p.type.? != CoreType(e)) ok = false;
+    var ok = info.param_types.len == expected.len and info.return_type.? == expected_ret;
+    if (ok) for (info.param_types, expected) |p, e| {
+        if (p != CoreType(e)) ok = false;
     };
     if (!ok) @compileError("raw signature " ++ @typeName(Func) ++ " does not match " ++ @typeName(Args) ++ " -> " ++ @typeName(Ret));
 }
