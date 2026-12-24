@@ -1,0 +1,10 @@
+{
+  "name": "lean4-wasi",
+  "version": "4.36.0",
+  "description": "Lean 4 runtime, standard and compiler libraries for WASI Preview 1, 2 and 3.",
+  "homepage": "https://github.com/leanprover/lean4",
+  "license": "Apache-2.0",
+  "dependencies": [
+    { "name": "vcpkg-cmake", "host": true }
+  ]
+}
