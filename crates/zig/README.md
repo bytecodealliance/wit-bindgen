@@ -6,7 +6,7 @@ Guest bindings generator for [Zig](https://ziglang.org/) targeting [WIT](https:/
 
 ## Prerequisites
 
-- **Zig `0.16.0`** (or compatible)
+- **Zig `0.17.1`** (or compatible)
 - **`wit-bindgen-cli`**: `cargo install wit-bindgen-cli`
 - **`wasm-tools`**: `cargo install wasm-tools` (for embedding WIT metadata and wrapping core Wasm modules into components)
 - **`wasi_snapshot_preview1.reactor.wasm`** (optional, only required when targeting `wasm32-wasi` and importing WASI Preview 1 functions from Zig's standard library; available from [Wasmtime releases](https://github.com/bytecodealliance/wasmtime/releases/latest))
