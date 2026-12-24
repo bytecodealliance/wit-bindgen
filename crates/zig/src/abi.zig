@@ -160,7 +160,7 @@ const max_flat_params = 16;
 const branch_quota = 10_000_000;
 
 fn isHandle(comptime T: type) bool {
-    return @typeInfo(T) == .@"enum" and !@typeInfo(T).@"enum".is_exhaustive;
+    return @typeInfo(T) == .@"enum" and @typeInfo(T).@"enum".mode == .nonexhaustive;
 }
 
 fn Discriminant(comptime cases: usize) type {
@@ -172,8 +172,8 @@ fn Discriminant(comptime cases: usize) type {
 fn caseCount(comptime T: type) comptime_int {
     return switch (@typeInfo(T)) {
         .optional => 2,
-        .@"union" => |u| u.fields.len,
-        .@"enum" => |e| e.fields.len,
+        .@"union" => |u| u.field_types.len,
+        .@"enum" => |e| e.field_types.len,
         else => unreachable,
     };
 }
@@ -199,15 +199,15 @@ pub fn alignOf(comptime T: type) comptime_int {
         .@"enum" => if (isHandle(T)) 4 else @sizeOf(Discriminant(caseCount(T))),
         .optional => |o| @max(1, alignOf(o.child)),
         .@"union" => |u| blk: {
-            var a = @sizeOf(Discriminant(u.fields.len));
-            for (u.fields) |f| a = @max(a, alignOf(f.type));
+            var a = @sizeOf(Discriminant(u.field_types.len));
+            for (u.field_types) |f| a = @max(a, alignOf(f));
             break :blk a;
         },
         .@"struct" => |s| blk: {
             if (s.layout == .@"packed") break :blk @sizeOf(s.backing_integer.?);
             if (isBorrowed(T)) break :blk 4;
             var a = 1;
-            for (s.fields) |f| a = @max(a, alignOf(f.type));
+            for (s.field_types) |f| a = @max(a, alignOf(f));
             break :blk a;
         },
         else => @compileError("no canonical ABI for " ++ @typeName(T)),
@@ -231,14 +231,14 @@ pub fn sizeOf(comptime T: type) comptime_int {
         .optional => |o| alignUp(payloadOffset(T) + sizeOf(o.child), alignOf(T)),
         .@"union" => |u| blk: {
             var max = 0;
-            for (u.fields) |f| max = @max(max, sizeOf(f.type));
+            for (u.field_types) |f| max = @max(max, sizeOf(f));
             break :blk alignUp(payloadOffset(T) + max, alignOf(T));
         },
         .@"struct" => |s| blk: {
             if (s.layout == .@"packed") break :blk @sizeOf(s.backing_integer.?);
             if (isBorrowed(T)) break :blk 4;
             var n = 0;
-            for (s.fields) |f| n = alignUp(n, alignOf(f.type)) + sizeOf(f.type);
+            for (s.field_types) |f| n = alignUp(n, alignOf(f)) + sizeOf(f);
             break :blk alignUp(n, alignOf(T));
         },
         else => @compileError("no canonical ABI for " ++ @typeName(T)),
@@ -259,10 +259,10 @@ fn payloadOffset(comptime T: type) comptime_int {
 fn fieldOffset(comptime T: type, comptime index: usize) comptime_int {
     @setEvalBranchQuota(branch_quota);
     var n = 0;
-    for (@typeInfo(T).@"struct".fields, 0..) |f, i| {
-        n = alignUp(n, alignOf(f.type));
+    for (@typeInfo(T).@"struct".field_types, 0..) |f, i| {
+        n = alignUp(n, alignOf(f));
         if (i == index) return n;
-        n += sizeOf(f.type);
+        n += sizeOf(f);
     }
     unreachable;
 }
@@ -309,14 +309,12 @@ fn flattenType(comptime T: type) []const Core {
         },
         .optional => |o| flattenCases(&.{ void, o.child }),
         .@"union" => |u| blk: {
-            var payloads: []const type = &.{};
-            for (u.fields) |f| payloads = payloads ++ [1]type{f.type};
-            break :blk flattenCases(payloads);
+            break :blk flattenCases(u.field_types);
         },
         .@"struct" => |s| blk: {
             if (s.layout == .@"packed" or isBorrowed(T)) break :blk &.{.i32};
             var out: []const Core = &.{};
-            for (s.fields) |f| out = out ++ flatten(f.type);
+            for (s.field_types) |f| out = out ++ flatten(f);
             break :blk out;
         },
         else => @compileError("no canonical ABI for " ++ @typeName(T)),
@@ -451,9 +449,9 @@ pub fn liftFlat(comptime T: type, slots: []const u64) T {
             if (comptime isBorrowed(T)) @compileError("borrowed handles can only be passed to imports");
             var out: T = undefined;
             var at: usize = 0;
-            inline for (s.fields) |f| {
-                @field(out, f.name) = liftFlat(f.type, slots[at..]);
-                at += comptime flatten(f.type).len;
+            inline for (s.field_types, 0..) |f, i| {
+                @field(out, s.field_names[i]) = liftFlat(f, slots[at..]);
+                at += comptime flatten(f).len;
             }
             return out;
         },
@@ -529,15 +527,15 @@ pub fn store(comptime T: type, value: T, ptr: [*]u8) void {
         },
         .@"union" => |u| switch (value) {
             inline else => |v, tag| {
-                put(Discriminant(u.fields.len), ptr, @intFromEnum(tag));
-                store(u.fields[@intFromEnum(tag)].type, v, ptr + payloadOffset(T));
+                put(Discriminant(u.field_types.len), ptr, @intFromEnum(tag));
+                store(u.field_types[@intFromEnum(tag)], v, ptr + payloadOffset(T));
             },
         },
         .@"struct" => |s| {
             if (s.layout == .@"packed") return put(s.backing_integer.?, ptr, @bitCast(value));
             if (comptime isBorrowed(T)) return put(u32, ptr, @intFromEnum(value.handle));
-            inline for (s.fields, 0..) |f, i| {
-                store(f.type, @field(value, f.name), ptr + fieldOffset(T, i));
+            inline for (s.field_types, 0..) |f, i| {
+                store(f, @field(value, s.field_names[i]), ptr + fieldOffset(T, i));
             }
         },
         else => comptime unreachable,
@@ -576,8 +574,8 @@ pub fn load(comptime T: type, ptr: [*]const u8) T {
         .@"struct" => |s| {
             if (s.layout == .@"packed") return @bitCast(get(s.backing_integer.?, ptr));
             var out: T = undefined;
-            inline for (s.fields, 0..) |f, i| {
-                @field(out, f.name) = load(f.type, ptr + fieldOffset(T, i));
+            inline for (s.field_types, 0..) |f, i| {
+                @field(out, s.field_names[i]) = load(f, ptr + fieldOffset(T, i));
             }
             return out;
         },
