@@ -63,7 +63,11 @@ impl CSProjectLLVMBuilder {
             ),
         )?;
 
-        let output_type = if self.binary {
+        // NativeAOT can't link WASI libraries yet (dotnet/runtime#139481), so a library
+        // is built as a WASI reactor executable whose `Main` is never called.
+        let reactor = self.aot && !self.binary;
+
+        let output_type = if self.binary || reactor {
             "<OutputType>Exe</OutputType>"
         } else {
             "<OutputType>Library</OutputType>"
@@ -73,7 +77,7 @@ impl CSProjectLLVMBuilder {
             "<Project Sdk=\"Microsoft.NET.Sdk\">
 
         <PropertyGroup>
-            <TargetFramework>net10.0</TargetFramework>
+            <TargetFramework>net12.0</TargetFramework>
             <LangVersion>preview</LangVersion>
             <RootNamespace>{name}</RootNamespace>
             <ImplicitUsings>enable</ImplicitUsings>
@@ -92,48 +96,53 @@ impl CSProjectLLVMBuilder {
         <ItemGroup>
             <RdXmlFile Include=\"rd.xml\" />
         </ItemGroup>
-
-        <ItemGroup>
-            <CustomLinkerArg Include=\"-Wl,--component-type,{camel}_component_type.wit\" />
-        </ItemGroup>
-
-        <!-- wasi-sdk 34's wasm-ld puts the stack first by default, which requires the data to start
-             above the stack, but the ILCompiler sets a global base of 1024. Raising the global base
-             to the stack size links, but breaks the runtime's exception unwinding, so put the stack
-             after the data instead. -->
-        <ItemGroup>
-            <CustomLinkerArg Include=\"-Wl,--no-stack-first\" />
-        </ItemGroup>
         "
         );
 
         if self.aot {
-            let os = match std::env::consts::OS {
-                "windows" => "win",
-                "linux" => std::env::consts::OS,
-                other => todo!("OS {} not supported", other),
-            };
-            // The ILCompiler runs on the host. Windows on Arm uses the x64 package (see the
-            // `_hostArchitecture` workaround in the test runner).
-            let arch = match (os, std::env::consts::ARCH) {
-                ("linux", "aarch64") => "arm64",
-                _ => "x64",
-            };
-
             // Share nuget packages between codegen and runtime tests.
             let packages_path = if self.dir.to_str().unwrap().contains("codegen") {
                 "../../../../.packages"
             } else {
                 "../../../.packages"
             };
-            csproj.push_str(
-                &format!(
-                    r#"
+            csproj.push_str(&format!(
+                r#"
+        <PropertyGroup>
+            <PublishAot>true</PublishAot>
+            <InvariantGlobalization>true</InvariantGlobalization>
+        </PropertyGroup>
+
         <ItemGroup>
-            <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-*" />
-            <PackageReference Include="runtime.{os}-{arch}.Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-*" />
-        </ItemGroup>"#),
-            );
+            <LinkerArg Include="-Wl,--component-type,&quot;$(MSBuildProjectDirectory)/{camel}_component_type.wit&quot;" />
+        </ItemGroup>
+
+        <!-- The .NET 12 SDK doesn't list wasi-wasm as a NativeAOT target yet. -->
+        <ItemGroup>
+            <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerRuntimeIdentifiers="%(ILCompilerRuntimeIdentifiers);wasi-wasm" />
+        </ItemGroup>
+        "#
+            ));
+
+            if reactor {
+                csproj.push_str(
+                    r#"
+        <PropertyGroup>
+            <CustomNativeMain>true</CustomNativeMain>
+            <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
+        </PropertyGroup>
+
+        <ItemGroup>
+            <LinkerArg Include="-mexec-model=reactor" />
+        </ItemGroup>
+        "#,
+                );
+
+                fs::write(
+                    self.dir.join("WitBindgenReactorEntryPoint.cs"),
+                    "internal static class WitBindgenReactorEntryPoint\n{\n    private static void Main() { }\n}\n",
+                )?;
+            }
 
             fs::write(
                 self.dir.join("nuget.config"),
@@ -147,9 +156,7 @@ impl CSProjectLLVMBuilder {
                 <packageSources>
                 <!--To inherit the global NuGet package sources remove the <clear/> line below -->
                 <clear />
-                <add key="nuget" value="https://api.nuget.org/v3/index.json" />
-                <add key="dotnet-experimental" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/index.json" />
-                <!--<add key="dotnet-experimental" value="C:\github\runtimelab\artifacts\packages\Debug\Shipping" />-->
+                <add key="dotnet12" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet12/nuget/v3/index.json" />
               </packageSources>
             </configuration>"#
                 ),
