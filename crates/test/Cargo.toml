@@ -37,4 +37,5 @@ wat = { workspace = true }
 wit-component = { workspace = true }
 wit-parser = { workspace = true }
 wit-bindgen-csharp = { workspace = true }
+wit-bindgen-teavm-java = { workspace = true }
 libtest-mimic = "0.8.1"

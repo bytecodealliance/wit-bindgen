@@ -1,0 +1,22 @@
+//@ async = true
+package my:test;
+
+interface i {
+  resource r {
+    constructor(v: u32);
+    value: async func() -> u32;
+    add: async func(n: u32) -> u32;
+    make: static async func(v: u32) -> r;
+    sum: static async func(a: borrow<r>, b: borrow<r>) -> u32;
+  }
+}
+
+world test {
+  export i;
+}
+
+world runner {
+  import i;
+
+  export run: async func();
+}

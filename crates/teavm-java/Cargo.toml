@@ -1,0 +1,28 @@
+[package]
+name = "wit-bindgen-teavm-java"
+version = { workspace = true }
+edition = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+description = """
+TeaVM-Java bindings generator for WIT and the component model, typically used
+through the `wit-bindgen-cli` crate.
+"""
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow = { workspace = true }
+wit-bindgen-core = { workspace = true }
+heck = { workspace = true }
+clap = { workspace = true, optional = true }
+wasmparser = { workspace = true, features = ["features"] }
+wasm-encoder = { workspace = true, features = ["wasmparser"] }
+
+[features]
+clap = ['dep:clap', 'wit-bindgen-core/clap']
