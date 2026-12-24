@@ -470,7 +470,7 @@ fn run() void {
 }
 ```
 
-Compile the guest as a WebAssembly reactor module with `zig` (0.16.0 or newer), embed the WIT metadata, and produce a component with [`wasm-tools`]:
+Compile the guest as a WebAssembly reactor module with `zig` (0.17.1 or newer), embed the WIT metadata, and produce a component with [`wasm-tools`]:
 
 ```sh
 zig build-exe \
