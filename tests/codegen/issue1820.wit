@@ -1,0 +1,21 @@
+package foo:foo;
+
+interface request {
+  resource path {
+    constructor(raw: string, matched: string, params: list<tuple<string, string>>);
+    raw: func() -> string;
+    abi: func() -> string;
+    matched: func() -> string;
+    get: func(name: string) -> option<string>;
+  }
+
+  raw: func(raw: string) -> string;
+  abi: func(abi: string) -> string;
+}
+
+world the-world {
+  import request;
+
+  import raw: func(raw: string) -> string;
+  import abi: func(abi: string) -> string;
+}
