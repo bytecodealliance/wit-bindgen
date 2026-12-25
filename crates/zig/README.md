@@ -198,7 +198,7 @@ WIT types map directly to idiomatic Zig types:
 ### Naming Conventions
 
 - **Types** (`record`, `variant`, `enum`, `flags`, `resource`, `type` aliases): `UpperCamelCase` (`record player-pos` -> `pub const PlayerPos = struct { ... };`).
-- **Functions & Methods**: `lowerCamelCase` (`get-position` -> `pub fn getPosition(...)`). Resource `[constructor]` functions are named `init`.
+- **Functions & Methods**: `lowerCamelCase` (`get-position` -> `pub fn getPosition(...)`). Resource `[constructor]` functions are named `init`. Imported functions and methods named `abi` or `raw` get a trailing `_` (`raw` -> `pub fn raw_(...)`) because the generated code declares those names.
 - **Fields, Enum/Variant Cases, Flag Members & Parameters**: `snake_case`. Identifiers that collide with Zig keywords or primitives are escaped with `@"..."`.
 
 ---

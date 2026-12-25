@@ -545,7 +545,12 @@ impl<'a> Gen<'a> {
             Some(dot) => &func.name[dot + 1..],
             None => &func.name,
         };
-        words(base, Style::Camel)
+        let name = words(base, Style::Camel);
+        // Generated files declare `abi` and `raw` at file level.
+        if name == "abi" || name == "raw" {
+            return format!("{name}_");
+        }
+        name
     }
 
     fn primitive_str(ty: &Type) -> Option<&'static str> {
@@ -935,8 +940,8 @@ impl<'a> Gen<'a> {
     }
 
     fn param_name(&self, param: &Param, scope: &IndexSet<String>) -> String {
-        let name = words(&param.name, Style::Snake);
-        if scope.contains(&name)
+        let mut name = words(&param.name, Style::Snake);
+        while scope.contains(&name)
             || name == "abi"
             || name == "raw"
             || self
@@ -944,7 +949,7 @@ impl<'a> Gen<'a> {
                 .iter()
                 .any(|&iface| self.module_name(iface) == name)
         {
-            return format!("{name}_");
+            name.push('_');
         }
         name
     }
