@@ -264,6 +264,59 @@ wasm-tools component wit ./target/wasm32-wasip2/debug/my-project.wasm
 
 which in this case, as expected, is the same as the input world.
 
+#### Generating Rust bindings from a build script
+
+A Cargo build script can generate Rust source instead of invoking
+`wit_bindgen::generate!` in your crate. Keep the runtime in `[dependencies]`
+and add the generator to `[build-dependencies]` in `Cargo.toml`:
+
+```toml
+[dependencies]
+wit-bindgen = "0.64"
+
+[build-dependencies]
+wit-bindgen-rust = "0.64"
+```
+
+For example, put this package in `wit/world.wit`:
+
+```wit
+package example:app;
+
+world app {
+    import log: func(message: string);
+}
+```
+
+In `build.rs`, pass the path returned by `generate_to_out_dir` to the
+compiler. This avoids hard-coding the generated file name.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = wit_bindgen_rust::Opts::default()
+        .build()
+        .generate_to_out_dir(Some("app"))?;
+    println!("cargo:rustc-env=WIT_BINDINGS={}", path.display());
+    Ok(())
+}
+```
+
+The generator reads `wit/`, tells Cargo to rerun the script when that
+directory changes, and writes the bindings under `OUT_DIR`. If the package
+has only one world, you can pass `None` to select it.
+
+Include the file in `src/lib.rs` and call the generated import:
+
+```rust
+mod bindings {
+    include!(env!("WIT_BINDINGS"));
+}
+
+pub fn greet() {
+    bindings::log("hello");
+}
+```
+
 ### Guest: C/C++
 
 See the [`wit-bindgen` C and C++ Bindings Generator documentation](/crates/c/README.md) for details.
