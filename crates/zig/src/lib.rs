@@ -325,7 +325,7 @@ impl<'a> Gen<'a> {
                 base
             };
             let mut unique = candidate;
-            while !used_mod_names.insert(unique.clone()) {
+            while unique == "abi_" || unique == "raw_" || !used_mod_names.insert(unique.clone()) {
                 unique.push('_');
             }
             module_names.insert(id, unique);
@@ -813,7 +813,13 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn write_type(&mut self, w: &mut String, id: TypeId, funcs: &IndexMap<String, Function>) {
+    fn write_type(
+        &mut self,
+        w: &mut String,
+        id: TypeId,
+        funcs: &IndexMap<String, Function>,
+        file_scope: &IndexSet<String>,
+    ) {
         let ty_def = &self.resolve.types[id];
         let wit_name = ty_def.name.as_deref().unwrap();
         let name = words(wit_name, Style::Title);
@@ -884,7 +890,7 @@ impl<'a> Gen<'a> {
                     w,
                     "enum(u32) {{\n    _,\n\n    pub const resource_drop = &raw_.{drop_id};\n\n"
                 );
-                self.write_methods(w, id, &name, funcs);
+                self.write_methods(w, id, &name, funcs, file_scope);
                 let _ = write!(
                     w,
                     "    /// Keeps the handle alive past the current callback. Release it with `deinit`.\n    pub fn keep(self: {name}) void {{\n        abi_.keep({name}, self);\n    }}\n\n    /// Releases the handle now instead of when the callback returns.\n    pub fn deinit(self: {name}) void {{\n        abi_.drop({name}, self);\n    }}\n}};\n\n"
@@ -917,8 +923,9 @@ impl<'a> Gen<'a> {
         resource: TypeId,
         resource_name: &str,
         funcs: &IndexMap<String, Function>,
+        file_scope: &IndexSet<String>,
     ) {
-        let mut scope = IndexSet::new();
+        let mut scope = file_scope.clone();
         for reserved in ["resource_drop", "keep", "deinit"] {
             scope.insert(reserved.to_string());
         }
@@ -1094,7 +1101,7 @@ impl<'a> Gen<'a> {
                 body.push('\n');
             }
             in_aliases = is_alias;
-            self.write_type(&mut body, id, funcs);
+            self.write_type(&mut body, id, funcs, &scope);
         }
         if in_aliases {
             body.push('\n');
@@ -1186,7 +1193,7 @@ impl<'a> Gen<'a> {
                 body.push('\n');
             }
             in_aliases = is_alias;
-            self.write_type(&mut body, id, &funcs);
+            self.write_type(&mut body, id, &funcs, &scope);
         }
         if in_aliases {
             body.push('\n');

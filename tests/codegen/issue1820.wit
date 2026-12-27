@@ -18,6 +18,13 @@ world the-world {
   import inputs: interface {
     send: func(raw: string, abi: string);
   }
+  import shadowed: interface {
+    resource file {
+      open: func(raw: string, abi: string);
+    }
+    raw: func() -> string;
+    abi: func() -> string;
+  }
   import types: interface {
     type outcome = result<string, string>;
   }
