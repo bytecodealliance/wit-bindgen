@@ -15,7 +15,17 @@ interface request {
 
 world the-world {
   import request;
+  import inputs: interface {
+    send: func(raw: string, abi: string);
+  }
+  import types: interface {
+    type outcome = result<string, string>;
+  }
 
   import raw: func(raw: string) -> string;
   import abi: func(abi: string) -> string;
+
+  export output: interface {
+    abi: func() -> string;
+  }
 }

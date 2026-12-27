@@ -198,8 +198,8 @@ WIT types map directly to idiomatic Zig types:
 ### Naming Conventions
 
 - **Types** (`record`, `variant`, `enum`, `flags`, `resource`, `type` aliases): `UpperCamelCase` (`record player-pos` -> `pub const PlayerPos = struct { ... };`).
-- **Functions & Methods**: `lowerCamelCase` (`get-position` -> `pub fn getPosition(...)`). Resource `[constructor]` functions are named `init`. Imported functions and methods named `abi` or `raw` get a trailing `_` (`raw` -> `pub fn raw_(...)`) because the generated code declares those names.
-- **Fields, Enum/Variant Cases, Flag Members & Parameters**: `snake_case`. Identifiers that collide with Zig keywords or primitives are escaped with `@"..."`.
+- **Functions & Methods**: `lowerCamelCase` (`get-position` -> `pub fn getPosition(...)`). Resource `[constructor]` functions are named `init`. Functions and methods named `abi` or `raw` keep their names (for example, `Path.raw()`). Generated modules use `abi_` and `raw_` internally.
+- **Fields, Enum/Variant Cases, Flag Members & Parameters**: `snake_case`. Identifiers that collide with Zig keywords or primitives are escaped with `@"..."`. Parameters gain trailing underscores until they avoid all names in scope and the reserved names `abi_` and `raw_`.
 
 ---
 
