@@ -16,6 +16,7 @@ use executor::exports::symmetric::runtime::symmetric_executor::{
 const DEBUGGING: bool = cfg!(feature = "trace");
 const INVALID_FD: EventFd = -1;
 
+mod error_context;
 mod executor;
 
 struct Guest;

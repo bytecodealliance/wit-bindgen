@@ -6,10 +6,12 @@ pub use executor_import::symmetric::runtime::symmetric_executor::{
     cancel_task, run, CallbackRegistration, CallbackState, EventGenerator, EventSubscription,
 };
 use std::alloc::{self, Layout};
+pub use map::{Map, WitMap};
 pub use stream_import::symmetric::runtime::symmetric_stream;
 
 pub mod async_support;
 mod executor_import;
+mod map;
 mod stream_import;
 
 // Re-export `bitflags` so that we can reference it from macros.

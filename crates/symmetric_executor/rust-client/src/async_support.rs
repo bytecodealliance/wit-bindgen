@@ -20,12 +20,14 @@ use crate::executor_import::symmetric::runtime::symmetric_executor::{
     self, CallbackRegistration, CallbackState, EventGenerator, EventSubscription,
 };
 
+pub use error_context::ErrorContext;
 pub use future_support::{future_new, FutureReader, FutureVtable, FutureWriteCancel, FutureWriter};
 pub use stream_support::{
     results, stream_new, Stream, StreamReader, StreamResult, StreamVtable, StreamWriter,
 };
 pub use subtask::Subtask;
 
+mod error_context;
 pub mod future_support;
 mod futures_stream;
 pub mod rust_buffer;
