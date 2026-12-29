@@ -5151,7 +5151,8 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                             .join(", "),
                     );
                     self.push_str(");\n");
-                    if sig.indirect_params {
+                    // the caller keeps the ownership with the symmetric ABI
+                    if sig.indirect_params && !self.r#gen.r#gen.opts.symmetric {
                         uwriteln!(self.src, "free((void*) (arg0));");
                     }
                     if self.r#gen.r#gen.opts.std_future_api() {
