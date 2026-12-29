@@ -20,9 +20,9 @@ namespace exports {namespace test {namespace resources {class X : public wit::Re
           x->value += a;
           return x;
         }
-        static int32_t ResourceNew(resources::X* self);
-        static X* ResourceRep(int32_t id);
-        static void ResourceDrop(int32_t id);
+        static handle_t ResourceNew(resources::X* self);
+        static X* ResourceRep(handle_t id);
+        static void ResourceDrop(handle_t id);
       };
 
     }}}

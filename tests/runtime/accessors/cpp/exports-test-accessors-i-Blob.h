@@ -27,9 +27,9 @@ namespace exports {
           std::expected<void, wit::string> SetLabel(wit::string value);
           static uint64_t MaxSize();
           static std::expected<void, wit::string> SetMaxSize(uint64_t value);
-          static int32_t ResourceNew(i::Blob* self);
-          static Blob* ResourceRep(int32_t id);
-          static void ResourceDrop(int32_t id);
+          static handle_t ResourceNew(i::Blob* self);
+          static Blob* ResourceRep(handle_t id);
+          static void ResourceDrop(handle_t id);
 
           // Modifications to the template below this line
           private:

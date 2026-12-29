@@ -545,17 +545,26 @@ impl Cpp {
                 self.dependencies.needs_bit = true;
                 format!("{}<int64_t, double>({op})", self.opts.bit_cast_fn())
             }
-            Bitcast::I32ToI64 | Bitcast::LToI64 | Bitcast::PToP64 => {
+            Bitcast::I32ToI64 | Bitcast::LToI64 => {
                 format!("static_cast<int64_t>({op})")
             }
-            Bitcast::I64ToI32 | Bitcast::PToI32 | Bitcast::LToI32 => {
+            Bitcast::PToP64 => {
+                format!("static_cast<int64_t>(reinterpret_cast<uintptr_t>({op}))")
+            }
+            Bitcast::I64ToI32 | Bitcast::LToI32 => {
                 format!("static_cast<int32_t>({op})")
+            }
+            Bitcast::PToI32 => {
+                format!("static_cast<int32_t>(reinterpret_cast<uintptr_t>({op}))")
             }
             Bitcast::P64ToI64 | Bitcast::None | Bitcast::I64ToP64 => op.to_string(),
             Bitcast::P64ToP | Bitcast::I32ToP | Bitcast::LToP => {
                 format!("reinterpret_cast<uint8_t*>({op})")
             }
-            Bitcast::PToL | Bitcast::I32ToL | Bitcast::I64ToL => {
+            Bitcast::PToL => {
+                format!("reinterpret_cast<size_t>({op})")
+            }
+            Bitcast::I32ToL | Bitcast::I64ToL => {
                 format!("static_cast<size_t>({op})")
             }
             Bitcast::Sequence(sequence) => {
@@ -1510,6 +1519,9 @@ impl CppInterfaceGenerator<'_> {
         // calls the user function directly
         let export_task =
             matches!(variant, AbiVariant::GuestExportAsync) && !self.r#gen.opts.std_future_api();
+        let world_symbol = self.r#gen.opts.symmetric
+            && module_name.is_none()
+            && matches!(variant, AbiVariant::GuestExport);
         if export_task {
             self.r#gen.dependencies.needs_wit = true;
             uwrite!(
@@ -1525,6 +1537,25 @@ impl CppInterfaceGenerator<'_> {
             }
         } else {
             if self.r#gen.opts.symmetric {
+                if world_symbol {
+                    // A function of the world can have the same name as a C++
+                    // namespace, so use a different name for it in C++. Only
+                    // a declaration can specify the symbol.
+                    let result = signature
+                        .results
+                        .first()
+                        .map_or("void", |ty| self.r#gen.opts.wasm_type(*ty));
+                    let args = signature
+                        .params
+                        .iter()
+                        .map(|ty| self.r#gen.opts.wasm_type(*ty))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    uwriteln!(
+                        self.r#gen.c_src.src,
+                        r#"extern "C" {result} __wasm_export_{export_prefix}{export_name}({args}) __asm__("{export_prefix}{export_name}");"#
+                    );
+                }
                 uwriteln!(self.r#gen.c_src.src, r#"extern "C" "#);
             } else {
                 uwriteln!(
@@ -1545,7 +1576,7 @@ impl CppInterfaceGenerator<'_> {
                 });
             self.r#gen.c_src.src.push_str(" ");
             // Add prefix to C ABI export functions to avoid conflicts with C++ namespaces
-            if !self.r#gen.opts.symmetric {
+            if !self.r#gen.opts.symmetric || world_symbol {
                 self.r#gen.c_src.src.push_str("__wasm_export_");
             }
             self.r#gen.c_src.src.push_str(&export_prefix);
@@ -2088,7 +2119,23 @@ impl CppInterfaceGenerator<'_> {
                         is_async,
                     );
                     let ret_area_decl = f.emit_ret_area_if_needed();
+                    let needs_argument_buffers = f.needs_argument_buffers;
                     let mut code = format!("{}{}", ret_area_decl, String::from(f.src));
+                    if needs_argument_buffers {
+                        self.r#gen.dependencies.needs_memory = true;
+                        self.r#gen.dependencies.needs_vector = true;
+                        // shared because a std::future outlives this function
+                        code.insert_str(
+                            0,
+                            "struct ArgumentBuffers {
+                                std::vector<void*> list;
+                                ArgumentBuffers() = default;
+                                ArgumentBuffers(ArgumentBuffers const&) = delete;
+                                ~ArgumentBuffers() { for (void* i: list) { free(i); } }
+                            };
+                            auto _argument_buffers = std::make_shared<ArgumentBuffers>();\n",
+                        );
+                    }
                     if self.r#gen.opts.std_future_api()
                         && matches!(variant, AbiVariant::GuestExportAsync)
                     {
@@ -2989,9 +3036,23 @@ impl CppInterfaceGenerator<'_> {
         result: &str,
         variant: AbiVariant,
     ) -> (String, String) {
-        let mut extern_name = String::new(); //from("__wasm_import_");
-        extern_name.push_str(&make_external_symbol(module_name, name, variant));
-        let import = if self.r#gen.opts.symmetric {
+        // The prefix avoids conflicts with C++ namespaces, symmetric symbols
+        // have to match the name of the export.
+        let mut extern_name = if self.r#gen.opts.symmetric {
+            String::new()
+        } else {
+            String::from("__wasm_import_")
+        };
+        let symbol = make_external_symbol(module_name, name, variant);
+        extern_name.push_str(&symbol);
+        let import = if self.r#gen.opts.symmetric
+            && (module_name.is_empty() || module_name == "$root")
+        {
+            // A function of the world can have the same name as a C++
+            // namespace, so use a different name for it in C++.
+            extern_name.insert_str(0, "__wasm_import_");
+            format!("extern \"C\" {result} {extern_name}({args}) __asm__(\"{symbol}\");\n")
+        } else if self.r#gen.opts.symmetric {
             format!("extern \"C\" {result} {extern_name}({args});\n")
         } else {
             format!(
@@ -3603,6 +3664,8 @@ struct FunctionBindgen<'a, 'b> {
     payloads: Vec<String>,
     variant: AbiVariant,
     needs_dealloc: bool,
+    /// temporary buffers of lists and maps passed to a symmetric import
+    needs_argument_buffers: bool,
     has_result: bool,
     leak_on_insertion: Option<String>,
     return_pointer_area_size: ArchitectureSize,
@@ -3613,6 +3676,22 @@ struct FunctionBindgen<'a, 'b> {
 }
 
 impl<'a, 'b> FunctionBindgen<'a, 'b> {
+    /// Free `ptr` (which can be null) once the callee of a symmetric import is
+    /// done with the arguments.
+    fn free_after_call(&mut self, ptr: &str) {
+        if !self.needs_argument_buffers {
+            self.needs_argument_buffers = true;
+            self.async_keep_alive.push("_argument_buffers".to_string());
+        }
+        uwriteln!(self.src, "_argument_buffers->list.push_back({ptr});");
+    }
+
+    fn free_after_call_if(&mut self, ptr: &str, condition: &str) {
+        uwriteln!(self.src, "if ({condition}) {{");
+        self.free_after_call(ptr);
+        uwriteln!(self.src, "}}");
+    }
+
     fn new(r#gen: &'b mut CppInterfaceGenerator<'a>, params: Vec<String>) -> Self {
         Self {
             r#gen,
@@ -3625,6 +3704,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             payloads: Default::default(),
             variant: AbiVariant::GuestImport,
             needs_dealloc: false,
+            needs_argument_buffers: false,
             has_result: false,
             leak_on_insertion: None,
             return_pointer_area_size: Default::default(),
@@ -4065,7 +4145,52 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 let ptr = format!("_ptr{tmp}",);
                 let len = format!("_len{tmp}",);
                 self.push_str(&format!("auto&& {val} = {};\n", operands[0]));
-                //self.push_str(&format!("auto const&{} = {};\n", val, operands[0]));
+                if self.r#gen.r#gen.opts.symmetric {
+                    // Natively the layout of the C++ types can differ from the
+                    // ABI (e.g. std::tuple and std::string_view of libstdc++
+                    // store their elements in reverse), and the arguments of
+                    // an import are constant. So don't lower in place.
+                    let size = self
+                        .r#gen
+                        .sizes
+                        .size(element)
+                        .format(POINTER_SIZE_EXPRESSION);
+                    let align = self
+                        .r#gen
+                        .sizes
+                        .align(element)
+                        .format(POINTER_SIZE_EXPRESSION);
+                    let ptr_type = self.r#gen.r#gen.opts.ptr_type();
+                    uwriteln!(self.src, "auto {len} = static_cast<size_t>({val}.size());");
+                    // Rust needs a nonzero pointer
+                    uwriteln!(
+                        self.src,
+                        "auto {ptr} = reinterpret_cast<{ptr_type}>({len} > 0 ? malloc({len} * ({size})) : reinterpret_cast<void*>({align}));"
+                    );
+                    uwriteln!(self.src, "for (size_t i = 0; i < {len}; ++i) {{");
+                    uwriteln!(self.src, "auto _base = {ptr} + i * ({size});");
+                    uwriteln!(self.src, "(void) _base;");
+                    uwriteln!(self.src, "auto&& _iter_elem = {val}[i];");
+                    uwriteln!(self.src, "{}", body.0);
+                    uwriteln!(self.src, "}}");
+                    if matches!(
+                        self.variant,
+                        AbiVariant::GuestImport | AbiVariant::GuestImportAsync
+                    ) {
+                        self.free_after_call_if(&ptr, &format!("{len} > 0"));
+                    } else if realloc.is_some() {
+                        // the receiver owns the contents of the elements now,
+                        // so only free the storage of the C++ vector
+                        uwriteln!(
+                            self.src,
+                            "if ({len} > 0) {{ free(reinterpret_cast<void*>({}.leak())); }}",
+                            operands[0]
+                        );
+                    }
+                    results.push(ptr);
+                    results.push(len);
+                    return;
+                }
 
                 let const_cast = format!("const_cast<{}>", self.r#gen.r#gen.opts.ptr_type());
                 self.push_str(&format!(
@@ -5365,7 +5490,16 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 uwriteln!(self.src, "auto&& iter_map_value = iter_entry.second;");
                 uwrite!(self.src, "{}", body.0);
                 uwriteln!(self.src, "}}");
-                if realloc.is_some() {
+                if self.r#gen.r#gen.opts.symmetric
+                    && matches!(
+                        self.variant,
+                        AbiVariant::GuestImport | AbiVariant::GuestImportAsync
+                    )
+                {
+                    // The callee only borrows the arguments, the source map
+                    // stays intact.
+                    self.free_after_call(&ptr);
+                } else if realloc.is_some() {
                     uwriteln!(self.src, "{}.leak();", operands[0]);
                 }
                 results.push(ptr);
@@ -5536,10 +5670,27 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
         if !resolve.all_bits_valid(ty) {
             return false;
         }
+        if self.r#gen.r#gen.opts.symmetric && contains_tuple(resolve, ty) {
+            // the order of the elements of std::tuple depends on the library
+            return false;
+        }
         match ty {
             Type::Id(id) => !self.r#gen.r#gen.types.get(*id).has_resource,
             _ => true,
         }
+    }
+}
+
+/// Whether a type for which all bits are valid contains a tuple
+fn contains_tuple(resolve: &Resolve, ty: &Type) -> bool {
+    let Type::Id(id) = ty else {
+        return false;
+    };
+    match &resolve.types[*id].kind {
+        TypeDefKind::Tuple(_) => true,
+        TypeDefKind::Type(ty) | TypeDefKind::FixedLengthList(ty, _) => contains_tuple(resolve, ty),
+        TypeDefKind::Record(r) => r.fields.iter().any(|f| contains_tuple(resolve, &f.ty)),
+        _ => false,
     }
 }
 

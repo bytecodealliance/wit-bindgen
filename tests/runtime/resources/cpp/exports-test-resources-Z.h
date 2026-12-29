@@ -18,9 +18,9 @@ namespace exports {namespace test {namespace resources {class Z : public wit::Re
         int32_t GetA() const { return value; }
         ~Z() { num_dropped+=1; }
         static uint32_t NumDropped() { return num_dropped+1; }
-        static int32_t ResourceNew(resources::Z* self);
-        static Z* ResourceRep(int32_t id);
-        static void ResourceDrop(int32_t id);
+        static handle_t ResourceNew(resources::Z* self);
+        static Z* ResourceRep(handle_t id);
+        static void ResourceDrop(handle_t id);
       };
 
     }}}

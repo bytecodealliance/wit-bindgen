@@ -16,9 +16,9 @@ namespace exports {namespace test {namespace resources {class KebabCase : public
         static Owned New(uint32_t a){return Owned(new KebabCase(a));}
         uint32_t GetA() { return value; }
         static uint32_t TakeOwned(resources::KebabCase::Owned k) { return k->value; }
-        static int32_t ResourceNew(resources::KebabCase* self);
-        static KebabCase* ResourceRep(int32_t id);
-        static void ResourceDrop(int32_t id);
+        static handle_t ResourceNew(resources::KebabCase* self);
+        static KebabCase* ResourceRep(handle_t id);
+        static void ResourceDrop(handle_t id);
       };
 
     }}}
