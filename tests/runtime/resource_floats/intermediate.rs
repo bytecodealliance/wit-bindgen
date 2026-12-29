@@ -1,4 +1,3 @@
-//@ args = '--link-name leaf-rust'
 
 include!(env!("BINDINGS"));
 

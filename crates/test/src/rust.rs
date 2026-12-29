@@ -541,18 +541,6 @@ mod core {}
         Ok(())
     }
 
-    fn should_fail_runtime1(
-        &self,
-        runner: &Runner,
-        test: &crate::Test,
-        component: &crate::Component,
-    ) -> bool {
-        runner.is_symmetric()
-            && ((test.name == "resource_floats" && component.name != "leaf")
-                // the runner fakes a resource with 32 bit handles
-                || (test.name == /*rust*/"with-types" && component.name == "runner"))
-    }
-
     fn should_fail_runtime2(
         &self,
         runner: &Runner,
@@ -560,16 +548,17 @@ mod core {}
         _component: &crate::Component,
     ) -> bool {
         runner.is_symmetric()
-            && (name == "skip"
-                || name == "with-only-affects-imports"
-                // `block_on` runs the whole symmetric executor, including tasks which
-                // were spawned outside of it.
-                || name == "block-on-spawn"
+            && (
+                // `spawn_local` polls the task right away and `block_on` runs the
+                // whole symmetric executor, including tasks which were spawned
+                // outside of it.
+                name == "block-on-spawn"
                 // `intermediate` imports `toplevel-import`, which the wasm
                 // composition (compose.wac) satisfies with the
                 // `toplevel-export` of `leaf-toplevel`; symmetric linking
                 // resolves by symbol name only, so it stays undefined.
-                || name == "resource-import-and-export")
+                || name == "resource-import-and-export"
+            )
     }
 }
 

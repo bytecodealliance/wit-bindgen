@@ -1,4 +1,3 @@
-//@ args = '--link-name intermediate-rust'
 
 include!(env!("BINDINGS"));
 
