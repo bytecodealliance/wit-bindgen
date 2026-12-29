@@ -537,6 +537,13 @@ impl WorldGenerator for C {
         for include in self.c_includes.iter() {
             uwriteln!(c_str, "#include {include}");
         }
+        if self.needs_error_context && self.opts.symmetric {
+            // used to lower error-contexts
+            uwriteln!(
+                c_str,
+                "\nextern uint32_t wit_error_context_clone(uint32_t handle);"
+            );
+        }
         c_str.push_str(&self.src.c_defs);
         c_str.push_str(&self.src.c_fns);
 
@@ -582,30 +589,46 @@ impl WorldGenerator for C {
                 void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret);
                 void {snake}_error_context_drop({snake}_error_context_t handle);"
             );
+            // Symmetric components share the implementation of the runtime.
+            let symmetric = self.opts.symmetric;
+            let attr = |name: &str| {
+                if symmetric {
+                    String::new()
+                } else {
+                    format!(
+                        "__attribute__((__import_module__(\"$root\"), __import_name__(\"[error-context-{name}]\")))\n"
+                    )
+                }
+            };
+            let prefix = if symmetric {
+                "wit_error_context"
+            } else {
+                "__error_context"
+            };
             uwriteln!(
                 c_str,
                 r#"
 // Error-context Helper Functions
-__attribute__((__import_module__("$root"), __import_name__("[error-context-new-utf8]")))
-extern uint32_t __error_context_new(uint8_t *ptr, size_t len);
+{new_attr}extern uint32_t {prefix}_new(uint8_t *ptr, size_t len);
 
 {snake}_error_context_t {snake}_error_context_new({snake}_string_t *message) {{
-    return __error_context_new((uint8_t *) message->ptr, message->len);
+    return {prefix}_new((uint8_t *) message->ptr, message->len);
 }}
 
-__attribute__((__import_module__("$root"), __import_name__("[error-context-debug-message-utf8]")))
-extern void __error_context_debug_message(uint32_t handle, {snake}_string_t *ret);
+{message_attr}extern void {prefix}_debug_message(uint32_t handle, {snake}_string_t *ret);
 
 void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret) {{
-    __error_context_debug_message(handle, ret);
+    {prefix}_debug_message(handle, ret);
 }}
 
-__attribute__((__import_module__("$root"), __import_name__("[error-context-drop]")))
-extern void __error_context_drop(uint32_t handle);
+{drop_attr}extern void {prefix}_drop(uint32_t handle);
 
 void {snake}_error_context_drop({snake}_error_context_t handle) {{
-    __error_context_drop(handle);
-}}"#
+    {prefix}_drop(handle);
+}}"#,
+                new_attr = attr("new-utf8"),
+                message_attr = attr("debug-message-utf8"),
+                drop_attr = attr("drop"),
             );
         }
 
@@ -800,6 +823,10 @@ impl C {
             // P64 is currently represented as int64_t, so no conversion is needed.
             Bitcast::I64ToP64 | Bitcast::P64ToI64 => {
                 format!("{op}")
+            }
+            // Pointers are wider than 32 bit in the (native) symmetric ABI.
+            Bitcast::I32ToP if self.opts.symmetric => {
+                format!("(uint8_t *) (uintptr_t) {op}")
             }
             Bitcast::P64ToP | Bitcast::I32ToP | Bitcast::LToP => {
                 format!("(uint8_t *) {op}")
@@ -1555,7 +1582,11 @@ extern void {ns}_{snake}_drop_own({own} handle);
                 Some((_, key)) => self.resolve.name_world_key(key),
                 None => unimplemented!("resource exports from worlds"),
             };
-            format!("[export]{module}")
+            if self.r#gen.opts.symmetric {
+                module
+            } else {
+                format!("[export]{module}")
+            }
         };
 
         // Symmetric handles are opaque pointers shared between the components
@@ -1565,7 +1596,7 @@ extern void {ns}_{snake}_drop_own({own} handle);
         let handle_ty = if symmetric { "uint8_t *" } else { "int32_t" };
         let drop_fn = if symmetric {
             make_external_symbol(
-                &import_module,
+                &format!("{}{import_module}", self.symmetric_import_prefix()),
                 &format!("[resource-drop]{name}"),
                 AbiVariant::GuestImport,
             )
@@ -1614,10 +1645,18 @@ void {ns}_{snake}_drop_own({own} handle) {{
                     "\nextern void {ns}_{snake}_drop_borrow({borrow} handle);\n"
                 ));
 
+                //
+                // Borrows aren't counted in the symmetric ABI, the handle is
+                // the pointer to the resource and belongs to the caller.
+                let drop_borrow = if symmetric {
+                    "(void) handle;".to_string()
+                } else {
+                    format!("{drop_fn}(handle.__handle);")
+                };
                 self.src.c_helpers(&format!(
                     "
 void {ns}_{snake}_drop_borrow({borrow} handle) {{
-    {drop_fn}(handle.__handle);
+    {drop_borrow}
 }}
                 "
                 ));
@@ -1673,8 +1712,27 @@ void {ns}_{snake}_destructor({ty_name} *rep);
                 "
             ));
 
-            self.src.c_helpers(&format!(
-                r#"
+            if symmetric {
+                // The handle is the pointer to the representation, and other
+                // components call the drop function directly.
+                self.src.c_helpers(&format!(
+                    r#"
+{own} {ns}_{snake}_new({ty_name} *rep) {{
+    return ({own}) {{ (uint8_t *) rep }};
+}}
+
+{ty_name}* {ns}_{snake}_rep({own} handle) {{
+    return ({ty_name}*) handle.__handle;
+}}
+
+void {drop_fn}(uint8_t *handle) {{
+    {ns}_{snake}_destructor(({ty_name}*) handle);
+}}
+                "#
+                ));
+            } else {
+                self.src.c_helpers(&format!(
+                    r#"
 __attribute__(( __import_module__("[export]{module}"), __import_name__("[resource-new]{name}")))
 extern int32_t __wasm_import_{ns}_{snake}_new(int32_t);
 
@@ -1694,7 +1752,8 @@ void __wasm_export_{ns}_{snake}_dtor({ns}_{snake}_t* arg) {{
     {ns}_{snake}_destructor(arg);
 }}
                 "#
-            ));
+                ));
+            }
         }
 
         self.r#gen.resources.insert(
@@ -2288,8 +2347,24 @@ impl InterfaceGenerator<'_> {
         }
     }
 
+    /// Symbols of imports and exports are identical in the symmetric ABI, so
+    /// imports need a prefix if the same interface is exported as well (as in
+    /// Rust and C++).
+    fn symmetric_import_prefix(&self) -> &'static str {
+        if self.r#gen.opts.symmetric
+            && self.in_import
+            && let Some((_, key)) = self.interface
+            && let Some(world) = self.r#gen.world_id
+            && self.resolve.worlds[world].exports.contains_key(key)
+        {
+            "imp_"
+        } else {
+            ""
+        }
+    }
+
     fn abi_symbol(&self, interface_id: Option<&WorldKey>, func: &Function) -> String {
-        let mut name = String::new();
+        let mut name = String::from(self.symmetric_import_prefix());
         match interface_id {
             Some(id) => name.push_str(&self.resolve.name_world_key(id)),
             None => {
@@ -3814,7 +3889,10 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     results.push(format!("({name}) {{ {op} }}"));
 
                     if let Handle::Borrow(id) = handle {
-                        if !self.r#gen.in_import && self.r#gen.autodrop_enabled() {
+                        if !self.r#gen.in_import
+                            && self.r#gen.autodrop_enabled()
+                            && !self.symmetric()
+                        {
                             // Here we've received a borrow of an imported resource, which is the
                             // kind we'll need to drop when the exported function is returning.
                             let ty = dealias(self.r#gen.resolve, *id);
@@ -4746,7 +4824,15 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 results.push(format!("((uint32_t) {})", operands[0]));
             }
             Instruction::ErrorContextLower { .. } => {
-                results.push(format!("((int32_t) {})", operands[0]));
+                if self.symmetric() {
+                    // the receiver gets a handle of its own
+                    results.push(format!(
+                        "((int32_t) wit_error_context_clone({}))",
+                        operands[0]
+                    ));
+                } else {
+                    results.push(format!("((int32_t) {})", operands[0]));
+                }
             }
             Instruction::FutureLift { .. } | Instruction::StreamLift { .. } => {
                 if self.symmetric() {
