@@ -81,6 +81,33 @@ test_callback_code_t exports_test_describe_callback(test_event_t *event) {
   abort();
 }
 
+static uint64_t sum(const exports_test_numbers_t *n) {
+  uint64_t result = n->a + (uint64_t)n->b;
+  for (size_t i = 0; i < n->c.len; i++) {
+    result += n->c.ptr[i];
+  }
+  return result;
+}
+
+test_callback_code_t exports_test_many(exports_test_numbers_t *n1, exports_test_numbers_t *n2,
+                                       exports_test_numbers_t *n3, exports_test_numbers_t *n4,
+                                       exports_test_own_thing_t t, exports_test_future_u32_t f, uint8_t x) {
+  started++;
+  exports_test_future_u32_drop_readable(f);
+  uint64_t result = sum(n1) + sum(n2) + sum(n3) + sum(n4) + take(t) + x;
+  exports_test_numbers_free(n1);
+  exports_test_numbers_free(n2);
+  exports_test_numbers_free(n3);
+  exports_test_numbers_free(n4);
+  exports_test_many_return(result);
+  return TEST_CALLBACK_CODE_EXIT;
+}
+
+test_callback_code_t exports_test_many_callback(test_event_t *event) {
+  (void)event;
+  abort();
+}
+
 test_callback_code_t exports_test_simple(void) {
   exports_test_simple_return(42);
   return TEST_CALLBACK_CODE_EXIT;

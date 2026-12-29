@@ -680,6 +680,77 @@ struct Detached {
 
 /// Per call state of an async export, see `start_task_symmetric`.
 struct ExportTask;
+
+struct BackpressureAwaiter;
+
+/// The calls of async exports are delayed while `count` isn't zero
+struct Backpressure {
+  size_t count = 0;
+  // the delayed calls in the order of their arrival
+  BackpressureAwaiter *first = nullptr;
+
+  void inc() { count++; }
+  void dec();
+};
+
+/// Suspends an async export (its arguments are lifted already) while
+/// backpressure is active. Destroying the coroutine removes it from the queue.
+struct BackpressureAwaiter {
+  Backpressure &state;
+  std::coroutine_handle<> handle = nullptr;
+  BackpressureAwaiter *next = nullptr;
+  bool queued = false;
+
+  explicit BackpressureAwaiter(Backpressure &s) : state(s) {}
+  BackpressureAwaiter(const BackpressureAwaiter &) = delete;
+  BackpressureAwaiter &operator=(const BackpressureAwaiter &) = delete;
+  ~BackpressureAwaiter() {
+    if (queued) {
+      BackpressureAwaiter **p = &state.first;
+      while (*p != this) {
+        p = &(*p)->next;
+      }
+      *p = next;
+    }
+  }
+
+  bool await_ready() const noexcept { return state.count == 0; }
+  void await_suspend(std::coroutine_handle<> h) noexcept {
+    handle = h;
+    queued = true;
+    BackpressureAwaiter **p = &state.first;
+    while (*p) {
+      p = &(*p)->next;
+    }
+    *p = this;
+  }
+  void await_resume() const noexcept {}
+};
+
+inline void Backpressure::dec() {
+  if (count == 0) {
+    // `backpressure_dec` without `backpressure_inc`
+    abort();
+  }
+  count--;
+  // a started call can enable backpressure again
+  while (count == 0 && first) {
+    BackpressureAwaiter *call = first;
+    first = call->next;
+    call->queued = false;
+    // this destroys `call`
+    call->handle.resume();
+  }
+}
+
+// Each component has its own state. Hidden, because the dynamic linker would
+// merge the inline variables of all components of a process otherwise.
+__attribute__((visibility("hidden"))) inline Backpressure backpressure;
+
+__attribute__((visibility("hidden"))) inline BackpressureAwaiter
+wait_for_backpressure() {
+  return BackpressureAwaiter(backpressure);
+}
 #endif
 
 struct WaitableEntry {
@@ -1130,9 +1201,21 @@ inline detail::YieldAwaiter yield_async() noexcept { return {}; }
 
 inline bool yield_blocking() { return detail::wit_async_thread_yield() == 0; }
 
+#ifdef WIT_SYMMETRIC
+// hidden to use the state of the calling component
+__attribute__((visibility("hidden"))) inline void backpressure_inc() {
+  detail::backpressure.inc();
+}
+
+/// Starts the delayed calls when `backpressure_inc` was undone as often
+__attribute__((visibility("hidden"))) inline void backpressure_dec() {
+  detail::backpressure.dec();
+}
+#else
 inline void backpressure_inc() { detail::wit_async_backpressure_inc(); }
 
 inline void backpressure_dec() { detail::wit_async_backpressure_dec(); }
+#endif
 
 /// @brief Represents an ongoing asynchronous computation in C++20 coroutines.
 template <typename T = void>

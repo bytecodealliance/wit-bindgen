@@ -48,7 +48,9 @@ the subscription of its completion right away; the caller can't tell the
 difference to a started call. The call starts once the backpressure count of
 the component drops to zero. If it is cancelled before, the callee drops the
 owned handles among the arguments and calls `activate-cancelled`. Rust:
-`start_task` in `async_support.rs`, C: `wit_backpressure_queue`.
+`start_task` in `async_support.rs`, C: `wit_backpressure_queue`, C++20:
+`BackpressureAwaiter` in `wit.h` (the coroutine owns the lifted arguments and
+is suspended before it calls the user's function).
 
 ## Linking
 
@@ -98,8 +100,7 @@ Runtimes:
   queues them). The global wake generator of `wit_async_support.c` is never
   dropped. Async functions for which synchronous bindings are generated
   ignore backpressure.
-- C++: `backpressure_inc`/`backpressure_dec` do nothing in symmetric mode.
-- C++17 (`--async-api future`): no cancellation; `lift_event` keeps its
+- C++17 (`--async-api future`): no cancellation, no backpressure functions; `lift_event` keeps its
   promise until the event fires.
 - Linking chains of components uses `imp_` forwarding trampolines
   (`--forward-prefix`, x86_64 and aarch64), a workaround.

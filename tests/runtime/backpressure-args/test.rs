@@ -1,6 +1,7 @@
 include!(env!("BINDINGS"));
 
-use crate::exports::my::test::i::{Choice, Guest, GuestThing, Info, Thing};
+use crate::exports::my::test::i::{Choice, Guest, GuestThing, Info, Numbers, Thing};
+use wit_bindgen::FutureReader;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static ALIVE: AtomicU32 = AtomicU32::new(0);
@@ -67,5 +68,20 @@ impl Guest for Component {
 
     async fn simple() -> u32 {
         42
+    }
+
+    async fn many(
+        n1: Numbers,
+        n2: Numbers,
+        n3: Numbers,
+        n4: Numbers,
+        t: Thing,
+        f: FutureReader<u32>,
+        x: u8,
+    ) -> u64 {
+        STARTED.fetch_add(1, Relaxed);
+        drop(f);
+        let sum = |n: Numbers| n.a + n.b as u64 + n.c.iter().map(|i| u64::from(*i)).sum::<u64>();
+        sum(n1) + sum(n2) + sum(n3) + sum(n4) + u64::from(t.get::<MyThing>().0) + u64::from(x)
     }
 }

@@ -3705,6 +3705,27 @@ struct FunctionBindgen<'a, 'b> {
 }
 
 impl<'a, 'b> FunctionBindgen<'a, 'b> {
+    /// Symmetric async exports: delay the call of the user's function while
+    /// backpressure is active.
+    ///
+    /// All arguments have to be lifted before, as the memory of the caller might
+    /// be gone afterwards. They belong to the coroutine, which is destroyed (and
+    /// drops them) if the caller cancels the call.
+    fn wait_for_backpressure(&mut self, operands: &mut [String]) {
+        // the variables are part of the coroutine already
+        let is_local = |op: &str| {
+            let moved = op.strip_prefix("std::move(");
+            is_variable(moved.and_then(|v| v.strip_suffix(')')).unwrap_or(op))
+        };
+        for op in operands.iter_mut().filter(|op| !is_local(op)) {
+            let arg = format!("_lifted{}", self.tmp());
+            // extends the lifetime of temporaries, but keeps references
+            uwriteln!(self.src, "auto&& {arg} = {op};");
+            *op = format!("std::forward<decltype({arg})>({arg})");
+        }
+        uwriteln!(self.src, "co_await wit::detail::wait_for_backpressure();");
+    }
+
     /// Free `ptr` (which can be null) once the callee of a symmetric import is
     /// done with the arguments.
     fn free_after_call(&mut self, ptr: &str) {
@@ -3997,9 +4018,13 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
     }
 }
 
+fn is_variable(arg: &str) -> bool {
+    !arg.is_empty() && arg.chars().all(|c| char::is_alphanumeric(c) || c == '_')
+}
+
 fn move_if_necessary(arg: &str) -> String {
     // if it is a name of a variable move it
-    if !arg.is_empty() && arg.chars().all(|c| char::is_alphanumeric(c) || c == '_') {
+    if is_variable(arg) {
         format!("std::move({arg})")
     } else {
         arg.into()
@@ -5125,6 +5150,10 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                         self.r#gen
                             .resolve
                             .wasm_signature(self.r#gen.world(), self.variant, func);
+                    let symmetric = self.r#gen.r#gen.opts.symmetric;
+                    if symmetric && !self.r#gen.r#gen.opts.std_future_api() {
+                        self.wait_for_backpressure(operands);
+                    }
                     let task_ret = self.tmp();
                     uwrite!(self.src, "auto task{task_ret} = ");
                     if matches!(
@@ -5152,7 +5181,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                     );
                     self.push_str(");\n");
                     // the caller keeps the ownership with the symmetric ABI
-                    if sig.indirect_params && !self.r#gen.r#gen.opts.symmetric {
+                    if sig.indirect_params && !symmetric {
                         uwriteln!(self.src, "free((void*) (arg0));");
                     }
                     if self.r#gen.r#gen.opts.std_future_api() {
