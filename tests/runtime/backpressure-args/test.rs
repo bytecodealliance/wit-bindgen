@@ -1,0 +1,71 @@
+include!(env!("BINDINGS"));
+
+use crate::exports::my::test::i::{Choice, Guest, GuestThing, Info, Thing};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+static ALIVE: AtomicU32 = AtomicU32::new(0);
+static STARTED: AtomicU32 = AtomicU32::new(0);
+
+struct Component;
+
+export!(Component);
+
+struct MyThing(u32);
+
+impl GuestThing for MyThing {
+    fn new(v: u32) -> Self {
+        ALIVE.fetch_add(1, Relaxed);
+        Self(v)
+    }
+}
+
+impl Drop for MyThing {
+    fn drop(&mut self) {
+        ALIVE.fetch_sub(1, Relaxed);
+    }
+}
+
+impl Guest for Component {
+    type Thing = MyThing;
+
+    fn alive() -> u32 {
+        ALIVE.load(Relaxed)
+    }
+
+    fn started() -> u32 {
+        STARTED.load(Relaxed)
+    }
+
+    fn backpressure_set(x: bool) {
+        if x {
+            wit_bindgen::backpressure_inc();
+        } else {
+            wit_bindgen::backpressure_dec();
+        }
+    }
+
+    async fn describe(
+        name: String,
+        things: Vec<Thing>,
+        maybe: Option<Thing>,
+        c: Choice,
+        i: Info,
+    ) -> String {
+        STARTED.fetch_add(1, Relaxed);
+        let v = |t: &Thing| t.get::<MyThing>().0;
+        let Choice::Thing(c) = c else { unreachable!() };
+        format!(
+            "{name} {} {} {} {} {} {}",
+            v(&things[0]),
+            v(&things[1]),
+            v(maybe.as_ref().unwrap()),
+            v(&c),
+            i.name,
+            v(&i.thing)
+        )
+    }
+
+    async fn simple() -> u32 {
+        42
+    }
+}

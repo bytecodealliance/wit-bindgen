@@ -52,6 +52,27 @@ void wit_task_cancel(void);
 void *wit_task_context_get(uint32_t slot);
 void wit_task_context_set(uint32_t slot, void *value);
 
+// Backpressure: calls of the async exports of a component are delayed while
+// `count` isn't zero. Each component has its own instance.
+struct wit_queued_call;
+struct wit_backpressure {
+  size_t count;
+  struct wit_queued_call *first;
+};
+
+void wit_backpressure_inc(struct wit_backpressure *state);
+// Starts the delayed calls when the count reaches zero
+void wit_backpressure_dec(struct wit_backpressure *state);
+bool wit_backpressure_active(const struct wit_backpressure *state);
+// Delay a call. Either `start` (which calls the export and returns its callback
+// code) or `cancel` is called later on, both consume `args`. `retptr` and
+// `callback` are the arguments of `wit_task_enter` and `wit_task_exit`.
+//
+// Returns the event subscription for the caller.
+uint8_t *wit_backpressure_queue(struct wit_backpressure *state, void *args, uint8_t *retptr,
+                                uint32_t (*start)(void *args), void (*cancel)(void *args),
+                                uint32_t (*callback)(uint32_t, uintptr_t, uint32_t));
+
 // ---------------------------------------------------------------------------
 // Subtasks: calls of async imports
 // ---------------------------------------------------------------------------

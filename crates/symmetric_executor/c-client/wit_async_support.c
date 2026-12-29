@@ -693,14 +693,108 @@ uint8_t *wit_task_exit(struct wit_task *t, uint32_t code,
   ex_register_forget(trigger, task_run, t);
   if (result_event) {
     // the caller can cancel the task while it waits for the result
-    t->cancel_gen = gen_new();
-    gen_link_cancel(t->return_gen, t->cancel_gen);
+    if (!t->cancel_gen) {
+      t->cancel_gen = gen_new();
+      gen_link_cancel(t->return_gen, t->cancel_gen);
+    }
+    // (a cancellation requested before a delayed call was started is seen as well)
     t->cancel_registration = ex_register(gen_subscribe(t->cancel_gen), task_cancel_requested, t);
   }
   if (t->wait_set) {
     task_wait_for_set(t);
   }
   gen_activate(t->trigger_gen);
+  return result_event;
+}
+
+// ===========================================================================
+// Backpressure
+// ===========================================================================
+
+// The caller already got the subscription of `return_gen`
+struct wit_queued_call {
+  struct wit_queued_call *next;
+  struct wit_backpressure *state;
+  void *args;
+  uint8_t *retptr;
+  uint32_t (*start)(void *);
+  void (*cancel)(void *);
+  uint32_t (*callback)(uint32_t, uintptr_t, uint32_t);
+  handle_t return_gen;
+  handle_t cancel_gen;
+  handle_t cancel_registration;
+};
+
+void wit_backpressure_inc(struct wit_backpressure *state) { state->count++; }
+
+bool wit_backpressure_active(const struct wit_backpressure *state) { return state->count != 0; }
+
+void wit_backpressure_dec(struct wit_backpressure *state) {
+  if (state->count == 0) {
+    fprintf(stderr, "`backpressure_dec` called without `backpressure_inc`\n");
+    abort();
+  }
+  state->count--;
+  // a started call can enable backpressure again
+  while (state->count == 0 && state->first) {
+    struct wit_queued_call *c = state->first;
+    state->first = c->next;
+    ex_unregister(c->cancel_registration);
+    // from now on the task takes care of the events
+    struct wit_task *t = wit_task_enter(c->retptr);
+    gen_drop(t->return_gen);
+    t->return_gen = c->return_gen;
+    t->cancel_gen = c->cancel_gen;
+    uint32_t code = c->start(c->args);
+    uint8_t *event = wit_task_exit(t, code, c->callback);
+    if (event) {
+      ev_drop(event);
+    }
+    free(c);
+  }
+}
+
+// The caller cancelled the call before it was started
+static uint32_t queued_call_cancelled(void *data) {
+  struct wit_queued_call *c = data;
+  struct wit_queued_call **p = &c->state->first;
+  while (*p != c) {
+    p = &(*p)->next;
+  }
+  *p = c->next;
+  c->cancel(c->args);
+  gen_activate_cancelled(c->return_gen);
+  gen_drop(c->return_gen);
+  gen_drop(c->cancel_gen);
+  // the registration ends with this callback
+  EXE(callback_registration_drop_own)
+  ((EXE(own_callback_registration_t)){c->cancel_registration});
+  free(c);
+  return 1;
+}
+
+uint8_t *wit_backpressure_queue(struct wit_backpressure *state, void *args, uint8_t *retptr,
+                                uint32_t (*start)(void *), void (*cancel)(void *),
+                                uint32_t (*callback)(uint32_t, uintptr_t, uint32_t)) {
+  struct wit_queued_call *c = calloc(1, sizeof(struct wit_queued_call));
+  if (!c) abort();
+  c->state = state;
+  c->args = args;
+  c->retptr = retptr;
+  c->start = start;
+  c->cancel = cancel;
+  c->callback = callback;
+  struct wit_queued_call **p = &state->first;
+  while (*p) {
+    p = &(*p)->next;
+  }
+  *p = c;
+  c->return_gen = gen_new();
+  uint8_t *result_event = gen_subscribe(c->return_gen);
+  ev_reset(result_event);
+  c->cancel_gen = gen_new();
+  gen_link_cancel(c->return_gen, c->cancel_gen);
+  c->cancel_registration = ex_register(gen_subscribe(c->cancel_gen), queued_call_cancelled, c);
   return result_event;
 }
 

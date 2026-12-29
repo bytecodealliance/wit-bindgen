@@ -1,0 +1,41 @@
+//@ async = true
+
+// Calls which are delayed by backpressure keep their arguments until they are
+// started, or drop them when they are cancelled before.
+package my:test;
+
+interface i {
+  resource thing {
+    constructor(v: u32);
+  }
+
+  variant choice {
+    none,
+    name(string),
+    thing(thing),
+  }
+
+  record info {
+    name: string,
+    thing: thing,
+  }
+
+  // number of things which exist
+  alive: func() -> u32;
+  // number of calls of `describe` which were started
+  started: func() -> u32;
+  backpressure-set: func(x: bool);
+
+  describe: async func(name: string, things: list<thing>, maybe: option<thing>, c: choice, i: info) -> string;
+  simple: async func() -> u32;
+}
+
+world test {
+  export i;
+}
+
+world runner {
+  import i;
+
+  export run: async func();
+}
