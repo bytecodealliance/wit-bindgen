@@ -1432,8 +1432,8 @@ impl<'a> StepResult<'a> {
 /// canonical ABI for both orders of arrival and for partial transfers (a read
 /// completes with the first elements, a write stays pending until everything
 /// was consumed, the reader dropped or it was cancelled); what remains are
-/// limits of the clients (std::future, blocking C++17 writes, the buffer of
-/// the C++17 reader), see "C++17 async API" in crates/cpp/DESIGN.md.
+/// limits of the clients (std::future, blocking C++17 writes), see
+/// "C++17 async API" in crates/cpp/DESIGN.md.
 const SYMMETRIC_EXPECTED_FAILURES: &[(&str, &[&str])] = &[
     // "dropped future": the reader of a std::future can't tell that it has
     // been dropped, so the value is read (and discarded) and the writer
@@ -1455,12 +1455,6 @@ const SYMMETRIC_EXPECTED_FAILURES: &[(&str, &[&str])] = &[
     // in flight, but test.c asserts that its first read completes synchronously.
     ("simple-stream", &["runner_cpp17.cpp", "test.c"]),
     ("simple-stream-payload", &["runner_cpp17.cpp", "test.c"]),
-    // "small buffer": the reader of the C++17 stream offers a buffer for a
-    // single element (the default of `wit::stream`) and the writer asserts
-    // that the write of two elements completes (as the canonical ABI, the
-    // symmetric runtime completes the write only partly then).
-    ("simple-stream-payload", &["runner.c", "test_cpp17.cpp"]),
-    ("simple-stream-payload", &["runner.rs", "test_cpp17.cpp"]),
     // "utf16": the C components of this test use UTF-16 strings, but there is no
     // transcoding between directly linked components.
     ("strings", &["runner.c", "test.cpp"]),

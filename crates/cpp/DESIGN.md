@@ -244,7 +244,7 @@ harness lists the combinations they break in `SYMMETRIC_EXPECTED_FAILURES`
   different order of events. Use `write_nb` from code running on the
   executor.
 - **Small read buffer.** The stream reader offers a buffer of
-  `buffering(n)` elements, 1 by default. As in the canonical ABI, a larger
+  `buffering(n)` elements, 64 by default. As in the canonical ABI, a larger
   write is then consumed in several steps. A writer which expects one write
   to transfer everything at once sees a partial transfer.
 - **One thread per pending operation.** Every pending import, export or

@@ -17,7 +17,7 @@ template <class T> struct StreamProperties {
 template <class T> struct stream {
   symmetric::runtime::symmetric_stream::StreamObj handle;
 
-  uint32_t buffer_size = 1;
+  uint32_t buffer_size = 64;
 
   /// Construct this object with an invalid stream
   static stream<T> new_empty() {
