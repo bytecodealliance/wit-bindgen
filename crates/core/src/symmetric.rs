@@ -49,10 +49,11 @@ fn needs_dealloc2(resolve: &Resolve, tp: &Type) -> bool {
             TypeDefKind::Stream(_) => false,
             TypeDefKind::Type(tp) => needs_dealloc2(resolve, tp),
             TypeDefKind::Unknown => false,
-            TypeDefKind::FixedLengthList(_, _) => todo!(),
-            TypeDefKind::Map(_, _) => todo!(),
+            TypeDefKind::FixedLengthList(ty, _) => needs_dealloc2(resolve, ty),
+            TypeDefKind::Map(_, _) => true,
         },
-        Type::ErrorContext => todo!(),
+        // a plain integer
+        Type::ErrorContext => false,
     }
 }
 
@@ -116,10 +117,16 @@ fn has_non_canonical_list2(resolve: &Resolve, ty: &Type, maybe: bool) -> bool {
             TypeDefKind::Future(_) | TypeDefKind::Stream(_) => false,
             TypeDefKind::Type(ty) => has_non_canonical_list2(resolve, ty, maybe),
             TypeDefKind::Unknown => false,
-            TypeDefKind::FixedLengthList(_, _) => todo!(),
-            TypeDefKind::Map(_, _) => todo!(),
+            TypeDefKind::FixedLengthList(ty, _) => has_non_canonical_list2(resolve, ty, maybe),
+            // like a list of tuples
+            TypeDefKind::Map(key, value) => {
+                maybe
+                    || has_non_canonical_list2(resolve, key, true)
+                    || has_non_canonical_list2(resolve, value, true)
+            }
         },
-        Type::ErrorContext => todo!(),
+        // a plain integer
+        Type::ErrorContext => false,
     }
 }
 
@@ -183,9 +190,10 @@ fn has_non_canonical_list_rust2(resolve: &Resolve, ty: &Type) -> bool {
             TypeDefKind::Type(ty) => has_non_canonical_list_rust2(resolve, ty),
             TypeDefKind::Unknown => false,
             TypeDefKind::FixedLengthList(ty, _) => has_non_canonical_list_rust2(resolve, ty),
-            TypeDefKind::Map(_, _) => todo!(),
+            TypeDefKind::Map(_, _) => true,
         },
-        Type::ErrorContext => todo!(),
+        // a plain integer
+        Type::ErrorContext => false,
     }
 }
 
@@ -318,7 +326,10 @@ fn add_type(
                 }
             }
             TypeDefKind::Type(tp) => add_type2(resolve, world, &tp, name, iface_map),
-            TypeDefKind::Map(_, _) => todo!(),
+            TypeDefKind::Map(key, value) => {
+                add_type2(resolve, world, &key, &format!("{name}-key"), iface_map);
+                add_type2(resolve, world, &value, &format!("{name}-value"), iface_map);
+            }
             TypeDefKind::Unknown => todo!(),
         }
         let interface = &mut resolve.interfaces[iface];
