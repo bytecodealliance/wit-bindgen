@@ -1034,8 +1034,12 @@ struct SubtaskAwaiter {
   SubtaskAwaiter(const SubtaskAwaiter &) = delete;
   SubtaskAwaiter &operator=(const SubtaskAwaiter &) = delete;
 
-  ~SubtaskAwaiter() {
+  ~SubtaskAwaiter() { cancel(); }
+
+  /// Cancel the call if it is still in progress, `final_status` is its outcome
+  void cancel() {
     if (pending && ctx) {
+      pending = false;
       ctx->cancel_waitable(packed_status >> 4, handle);
       if ((final_status & 0xfU) == SUBTASK_STARTED_CANCELLED) {
         for (auto &item : cleanup) {
@@ -1061,6 +1065,58 @@ struct SubtaskAwaiter {
     return final_status;
   }
 };
+
+#ifndef WIT_SYMMETRIC
+/// Wait for the completion of a call of an async import, `lift` reads the
+/// results then. If the coroutine is destroyed although the call has completed,
+/// they are lifted and dropped.
+template <class L> struct ImportAwaiter : SubtaskAwaiter {
+  L &lift;
+
+  ImportAwaiter(uint32_t status, CleanupList c, L &l)
+      : SubtaskAwaiter(status, std::move(c)), lift(l) {}
+  ~ImportAwaiter() {
+    if (pending) {
+      cancel();
+      if ((final_status & 0xfU) == SUBTASK_RETURNED) {
+        (void)lift();
+      }
+    }
+  }
+  auto await_resume() {
+    SubtaskAwaiter::await_resume();
+    return lift();
+  }
+};
+
+/// Pass an owned resource to a call, it is dropped if the call is cancelled
+/// before it was started.
+template <class R>
+int32_t into_subtask_handle(R &&resource, SubtaskAwaiter::CleanupList &cleanup) {
+  using T = std::remove_cvref_t<R>;
+  if constexpr (std::is_base_of_v<ResourceImportBase, T>) {
+    int32_t handle = resource.into_handle();
+    if (handle >= 0) {
+      cleanup.emplace_back(
+          [](uint32_t h) {
+            T dropped{ResourceImportBase(static_cast<int32_t>(h))};
+            (void)dropped;
+          },
+          static_cast<uint32_t>(handle));
+    }
+    return handle;
+  } else {
+    // `Owned` of an exported resource
+    int32_t handle = resource.release()->handle;
+    cleanup.emplace_back(
+        [](uint32_t h) {
+          T::element_type::ResourceDrop(static_cast<int32_t>(h));
+        },
+        static_cast<uint32_t>(handle));
+    return handle;
+  }
+}
+#endif
 
 struct WaitableAwaiter {
   uint32_t waitable;

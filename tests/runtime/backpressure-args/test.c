@@ -59,11 +59,13 @@ test_callback_code_t exports_test_describe(test_string_t *name,
   unsigned thing2 = take(*maybe);
   unsigned thing3 = take(c->val.thing);
   unsigned thing4 = take(i->thing);
-  char buf[100];
-  int len = snprintf(buf, sizeof(buf), "%.*s %u %u %u %u %.*s %u", (int)name->len,
+  size_t size = name->len + i->name.len + 100;
+  char *buf = (char *)malloc(size);
+  assert(buf != NULL);
+  int len = snprintf(buf, size, "%.*s %u %u %u %u %.*s %u", (int)name->len,
                      (const char *)name->ptr, thing0, thing1, thing2, thing3, (int)i->name.len,
                      (const char *)i->name.ptr, thing4);
-  assert(len > 0 && (size_t)len < sizeof(buf));
+  assert(len > 0 && (size_t)len < size);
 
   test_string_free(name);
   exports_test_list_own_thing_free(things);
@@ -73,6 +75,7 @@ test_callback_code_t exports_test_describe(test_string_t *name,
   test_string_dup_n(&ret, buf, len);
   exports_test_describe_return(ret);
   test_string_free(&ret);
+  free(buf);
   return TEST_CALLBACK_CODE_EXIT;
 }
 

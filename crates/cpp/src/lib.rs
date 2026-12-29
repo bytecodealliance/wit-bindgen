@@ -3752,6 +3752,29 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
         uwriteln!(self.src, "{op}.leak();\n");
     }
 
+    /// Async imports are coroutines: complete the lambda which lifts the results
+    /// (started by `CallWasm`) and wait for the call. Destroying the coroutine
+    /// while it waits cancels the call.
+    fn await_import(&mut self, result: Option<&String>) {
+        if let Some(result) = result {
+            uwriteln!(self.src, "return {};", without_move(result));
+        }
+        uwriteln!(self.src, "}};");
+        if self.r#gen.r#gen.opts.symmetric {
+            // the event is null if the call has completed already
+            uwriteln!(
+                self.src,
+                "co_return co_await wit::detail::ImportAwaiter<decltype(_lift)>{{ret, _lift}};"
+            );
+        } else {
+            uwriteln!(
+                self.src,
+                "co_return co_await wit::detail::ImportAwaiter<decltype(_lift)>{{
+                    static_cast<uint32_t>(ret), std::move(_subtask_cleanup), _lift}};"
+            );
+        }
+    }
+
     fn free_after_call_if(&mut self, ptr: &str, condition: &str) {
         uwriteln!(self.src, "if ({condition}) {{");
         self.free_after_call(ptr);
@@ -4579,6 +4602,13 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
 
                 if matches!(self.variant, AbiVariant::GuestImport) {
                     results.push(format!("{op}.into_handle()"));
+                } else if self.variant == AbiVariant::GuestImportAsync
+                    && !self.r#gen.r#gen.opts.symmetric
+                {
+                    // we still own it if the call is cancelled before it starts
+                    results.push(format!(
+                        "wit::detail::into_subtask_handle({op}, _subtask_cleanup)"
+                    ));
                 } else {
                     // Check if this is an imported or exported resource
                     let resource_ty = &self.r#gen.resolve.types[*ty];
@@ -5144,12 +5174,10 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                         self.src,
                         "return wit::detail::import_future<{result_type}>(ret, [={keep}]() mutable -> {result_type} {{"
                     );
-                } else if self.variant == AbiVariant::GuestImportAsync
-                    && self.r#gen.r#gen.opts.symmetric
-                {
+                } else if self.variant == AbiVariant::GuestImportAsync {
                     // The rest of the function lifts the results (closed by
-                    // `Return`). This is done as well if the call completed, but
-                    // the coroutine is destroyed, to drop the results.
+                    // `await_import`). This is done as well if the call completed,
+                    // but the coroutine is destroyed, to drop the results.
                     let result_type = match &wit_func.result {
                         Some(ty) => {
                             self.r#gen
@@ -5158,13 +5186,6 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                         None => "void".to_string(),
                     };
                     uwriteln!(self.src, "auto _lift = [=]() mutable -> {result_type} {{");
-                } else if self.variant == AbiVariant::GuestImportAsync {
-                    uwriteln!(
-                            self.src,
-                            "if ((ret & 0xfU) != wit::SUBTASK_RETURNED) {{
-                                co_await wit::detail::SubtaskAwaiter{{static_cast<uint32_t>(ret), std::move(_subtask_cleanup)}};
-                            }}"
-                        );
                 }
             }
             abi::Instruction::CallInterface { func, async_ } => {
@@ -5291,17 +5312,8 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 if self.variant == AbiVariant::GuestImportAsync
                     && self.r#gen.r#gen.opts.symmetric =>
             {
-                // closes the lambda lifting the results (see `CallWasm`)
-                if *amt != 0 {
-                    assert!(*amt == operands.len() && *amt == 1);
-                    uwriteln!(self.src, "return {};", without_move(&operands[0]));
-                }
-                // the event is null if the call has completed already,
-                // destroying the coroutine while it waits cancels the call
-                uwriteln!(
-                    self.src,
-                    "}};\nco_return co_await wit::detail::ImportAwaiter<decltype(_lift)>{{ret, _lift}};"
-                );
+                assert!(*amt == operands.len() && *amt <= 1);
+                self.await_import(operands.first());
             }
             abi::Instruction::Return { amt, func } => {
                 match amt {
@@ -5525,7 +5537,10 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 }
             }
             abi::Instruction::AsyncTaskReturn { name, params } => match self.variant {
-                AbiVariant::GuestImport | AbiVariant::GuestImportAsync => {
+                AbiVariant::GuestImportAsync => {
+                    self.await_import(operands.first().filter(|_| self.has_result));
+                }
+                AbiVariant::GuestImport => {
                     if self.has_result && !operands.is_empty() {
                         uwriteln!(self.src, "co_return {};", operands[0]);
                     } else {
