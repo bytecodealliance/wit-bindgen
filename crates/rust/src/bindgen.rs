@@ -479,10 +479,16 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 } else {
                     let tmp = format!("handle{}", self.tmp());
                     self.handle_decls.push(format!("let {tmp};"));
+                    // symmetric borrows are uncounted, the caller keeps the handle
+                    let (wrap, wrap_end, deref) = if self.r#gen.r#gen.opts.symmetric {
+                        ("::core::mem::ManuallyDrop::new(", ")", "*")
+                    } else {
+                        ("", "", "")
+                    };
                     format!(
                         "{{\n
-                            {tmp} = {name}::from_handle({op}{cast});
-                            &{tmp}
+                            {tmp} = {wrap}{name}::from_handle({op}{cast}){wrap_end};
+                            &{deref}{tmp}
                         }}",
                         cast = if self.r#gen.r#gen.opts.symmetric {
                             " as usize"
