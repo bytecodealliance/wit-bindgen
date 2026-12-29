@@ -794,7 +794,9 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                         "<_ as From<{vec}<_>>>::from({vec}::from_raw_parts({ptr}.cast(), {len}, {len}))"
                     )
                 } else {
-                    format!("unsafe {{ std::slice::from_raw_parts({ptr}.cast(), {len}) }}.to_vec()")
+                    format!(
+                        "unsafe {{ ::core::slice::from_raw_parts({ptr}.cast(), {len}) }}.to_vec()"
+                    )
                 };
                 if self.r#gen.r#gen.opts.symmetric {
                     results.push(format!(
@@ -849,9 +851,10 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 let len = format!("len{tmp}");
                 uwriteln!(self.src, "let {len} = {};", operands[1]);
                 if self.r#gen.r#gen.opts.symmetric && !self.r#gen.in_import {
+                    let string = self.r#gen.path_to_string();
                     uwriteln!(
                         self.src,
-                        "let string{tmp} = String::from(std::str::from_utf8(std::slice::from_raw_parts({}, {len})).unwrap());",
+                        "let string{tmp} = {string}::from(::core::str::from_utf8(::core::slice::from_raw_parts({}, {len})).unwrap());",
                         operands[0],
                     );
                     results.push(format!("string{tmp}"));
@@ -979,6 +982,16 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                         self.src,
                         "if let Some(cleanup) = {cleanup} {{ cleanup.forget(); }}"
                     );
+                    if self.r#gen.r#gen.opts.symmetric
+                        && self.r#gen.in_import
+                        && self.r#gen.needs_deallocate
+                    {
+                        // same as for lists: free it after the call
+                        uwriteln!(
+                            self.src,
+                            "if !{result}.is_null() {{ _deallocate.push(({result}, {layout})); }}"
+                        );
+                    }
                 }
                 self.push_str(&format!(
                     "for (i, (map_key, map_value)) in {map}.into_iter().enumerate() {{\n"
@@ -1085,12 +1098,15 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 );
                 uwriteln!(self.src, "}}");
                 results.push(result);
-                let dealloc = self.r#gen.path_to_cabi_dealloc();
-                self.push_str(&format!(
-                    "{dealloc}({base}, {len} * {size}, {align});\n",
-                    size = entry.size.format(POINTER_SIZE_EXPRESSION),
-                    align = entry.align.format(POINTER_SIZE_EXPRESSION),
-                ));
+                // same as for lists: the caller owns the arguments
+                if !self.r#gen.r#gen.opts.symmetric || self.r#gen.in_import {
+                    let dealloc = self.r#gen.path_to_cabi_dealloc();
+                    self.push_str(&format!(
+                        "{dealloc}({base}, {len} * {size}, {align});\n",
+                        size = entry.size.format(POINTER_SIZE_EXPRESSION),
+                        align = entry.align.format(POINTER_SIZE_EXPRESSION),
+                    ));
+                }
             }
 
             Instruction::IterElem { .. } => results.push("e".to_string()),
@@ -1123,11 +1139,12 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 );
 
                 // ... then call the function with all our operands
-                let async_ = matches!(func.kind, FunctionKind::AsyncFreestanding)
+                let async_ = func.kind.is_async()
                     && !sig.results.is_empty()
                     && self.r#gen.r#gen.opts.symmetric;
                 if async_ {
-                    self.push_str("wit_bindgen::rt::async_support::await_result(move || unsafe {");
+                    // an integer, because a pointer living across the await would prevent `Send`
+                    self.push_str("let wait_for = ");
                     results.push(String::new());
                 } else if !sig.results.is_empty() {
                     self.push_str("let ret = ");
@@ -1137,7 +1154,19 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 self.push_str("(");
                 self.push_str(&operands.join(", "));
                 if async_ {
-                    self.push_str(")}).await;\n");
+                    self.push_str(") as usize;\n");
+                    self.push_str("wit_bindgen::rt::async_support::await_result(move || wait_for as *mut u8).await;\n");
+                    if sig.retptr
+                        && let Some(ptr) = operands.last()
+                        && self.src.contains(&format!("let {ptr} = ret_area.0"))
+                    {
+                        // same reason: get the pointer to the result again
+                        let ptr = ptr.clone();
+                        uwriteln!(
+                            self.src,
+                            "let {ptr} = ret_area.0.as_mut_ptr().cast::<u8>();"
+                        );
+                    }
                 } else {
                     self.push_str(");\n");
                 }

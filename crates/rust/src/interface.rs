@@ -222,7 +222,7 @@ impl<'i> InterfaceGenerator<'i> {
             pub unsafe fn _export_drop_{resource_snake}_cabi<T: {trait_name}>(arg0: usize) {{
                 #[cfg(target_arch = "wasm32")]
                 _rt::run_ctors_once();
-                {resource_type}::dtor::<T>(arg0 as *mut u8);
+                unsafe {{ {resource_type}::dtor::<T>(arg0 as *mut u8); }}
             }}"#
                 );
             }
@@ -420,7 +420,7 @@ macro_rules! {macro_name} {{
                     r#"    #[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
     #[allow(non_snake_case)]
     unsafe extern "C" fn {dtor_symbol}(arg0: usize) {{
-      $($path_to_types)*::_export_drop_{snake}_cabi::<<$ty as $($path_to_types)*::Guest>::{camel}>(arg0)
+      unsafe {{ $($path_to_types)*::_export_drop_{snake}_cabi::<<$ty as $($path_to_types)*::Guest>::{camel}>(arg0) }}
     }}
 "#
                 );
@@ -907,9 +907,10 @@ pub mod vtable{ordinal} {{
         {
             self.needs_deallocate = true;
             let _ = self.path_to_std_alloc_module();
+            let vec = self.path_to_vec();
             uwriteln!(
                 self.src,
-                "let mut _deallocate: Vec<(*mut u8, _rt::alloc::Layout)> = Vec::new();"
+                "let mut _deallocate: {vec}<(*mut u8, _rt::alloc::Layout)> = {vec}::new();"
             );
         }
         self.src.push_str("unsafe {\n");
