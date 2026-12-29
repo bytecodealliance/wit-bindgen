@@ -3244,8 +3244,13 @@ impl<'a> {camel}Borrow<'a>{{
 
         let wasm_resource = self.path_to_wasm_resource();
         let drop_name = format!("[resource-drop]{name}");
-        let export_name =
-            make_external_symbol(&wasm_import_module, &drop_name, AbiVariant::GuestImport);
+        // symmetric: don't drop imported resources with our own destructor if
+        // the same interface is exported as well
+        let symbol_module = match &self.r#gen.import_prefix {
+            Some(prefix) if self.in_import => format!("{prefix}{wasm_import_module}"),
+            _ => wasm_import_module.clone(),
+        };
+        let export_name = make_external_symbol(&symbol_module, &drop_name, AbiVariant::GuestImport);
         let intrinsic = crate::declare_import(
             &wasm_import_module,
             &drop_name,

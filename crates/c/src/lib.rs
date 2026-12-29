@@ -2355,7 +2355,13 @@ impl InterfaceGenerator<'_> {
             && self.in_import
             && let Some((_, key)) = self.interface
             && let Some(world) = self.r#gen.world_id
-            && self.resolve.worlds[world].exports.contains_key(key)
+            // compare names, `generate_nominal_type_ids` gives the exported
+            // interface a different id
+            && let name = self.resolve.name_world_key(key)
+            && self.resolve.worlds[world]
+                .exports
+                .keys()
+                .any(|key| self.resolve.name_world_key(key) == name)
         {
             "imp_"
         } else {
@@ -2367,6 +2373,8 @@ impl InterfaceGenerator<'_> {
         let mut name = String::from(self.symmetric_import_prefix());
         match interface_id {
             Some(id) => name.push_str(&self.resolve.name_world_key(id)),
+            // functions of the world have no module name in the symmetric ABI
+            None if self.r#gen.opts.symmetric => {}
             None => {
                 name.push_str(&self.r#gen.world);
             }

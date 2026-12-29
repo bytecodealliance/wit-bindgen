@@ -1956,6 +1956,10 @@ impl CppInterfaceGenerator<'_> {
                                 func.params.first().unwrap().name
                             );
                         } else {
+                            // not our own destructor if the same interface is
+                            // exported as well
+                            let module_name =
+                                self.r#gen.import_prefix.clone().unwrap_or_default() + &module_name;
                             let name = self.declare_import(
                                 &module_name,
                                 &func.name,
