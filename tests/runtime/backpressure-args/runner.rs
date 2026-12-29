@@ -4,10 +4,31 @@ include!(env!("BINDINGS"));
 
 use crate::my::test::i::*;
 use futures::task::noop_waker_ref;
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::task::Context;
 use wit_bindgen::FutureWriter;
+
+/// Counts the memory in use to find leaks
+struct Counting;
+
+static IN_USE: AtomicIsize = AtomicIsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        IN_USE.fetch_add(layout.size() as isize, Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        IN_USE.fetch_sub(layout.size() as isize, Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 struct Component;
 
@@ -47,8 +68,11 @@ fn call_many() -> (Pin<Box<dyn Future<Output = u64>>>, FutureWriter<u32>) {
 }
 
 fn poll<T>(call: &mut Pin<Box<dyn Future<Output = T>>>) {
+    poll_pending(call.as_mut());
+}
+
+fn poll_pending<T>(call: Pin<&mut (impl Future<Output = T> + ?Sized)>) {
     assert!(call
-        .as_mut()
         .poll(&mut Context::from_waker(noop_waker_ref()))
         .is_pending());
 }
@@ -110,5 +134,32 @@ impl Guest for Component {
         assert_eq!(many.await, 51);
         assert!(writer.write(1).await.is_err());
         assert_eq!((started(), alive()), (7, 0));
+
+        // the arguments of cancelled calls are freed (the first round is for
+        // memory which is allocated only once)
+        backpressure_set(true);
+        let mut in_use = 0;
+        for round in 0..3 {
+            let before = IN_USE.load(Relaxed);
+            let mut cancelled = call("cancelled");
+            poll(&mut cancelled);
+            drop(cancelled);
+            in_use = IN_USE.load(Relaxed) - before;
+            println!("round {round}: {in_use} bytes");
+        }
+        assert_eq!(in_use, 0);
+        assert_eq!((started(), alive()), (7, 0));
+
+        // the result of a completed call is dropped if nobody waits for it
+        let mut thing = Box::pin(make(1));
+        poll_pending(thing.as_mut());
+        backpressure_set(false);
+        while alive() == 0 {
+            wit_bindgen::yield_async().await;
+        }
+        drop(thing);
+        assert_eq!(alive(), 0);
+        drop(make(1).await);
+        assert_eq!(alive(), 0);
     }
 }

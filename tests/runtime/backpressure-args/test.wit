@@ -34,6 +34,7 @@ interface i {
 
   describe: async func(name: string, things: list<thing>, maybe: option<thing>, c: choice, i: info) -> string;
   simple: async func() -> u32;
+  make: async func(v: u32) -> thing;
   // more than 16 flat parameters, these are passed in memory. Returns the sum of
   // the numbers and `x`, the future is dropped.
   many: async func(n1: numbers, n2: numbers, n3: numbers, n4: numbers, t: thing, f: future<u32>, x: u8) -> u64;

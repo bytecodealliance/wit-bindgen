@@ -70,6 +70,10 @@ impl Guest for Component {
         42
     }
 
+    async fn make(v: u32) -> Thing {
+        Thing::new(MyThing::new(v))
+    }
+
     async fn many(
         n1: Numbers,
         n2: Numbers,

@@ -577,54 +577,64 @@ pub fn backpressure_dec() {
     }
 }
 
-/// Await the completion of a call to an async-lowered import.
+/// Await the completion of a call to an async-lowered import (`wait_for` is the
+/// subscription returned by it, null if it has completed) and lift its results.
 ///
-/// The import is called right away, the returned future does not hold on to
-/// `function` (which captures raw pointers) to stay `Send`.
+/// The arguments are no pointers, so the returned future can be `Send`.
 ///
 /// Dropping the returned future while the call is still in progress cancels the
 /// call (`cancel_task`, which returns once the callee no longer accesses the
-/// arguments and the results), like the canonical ABI does.
+/// arguments and the results), like the canonical ABI does. If the call completed
+/// nevertheless, the results are lifted and dropped.
+///
+/// # Safety
+///
+/// `wait_for` is owned, `lift` has to be valid once the call has completed.
 #[doc(hidden)]
-pub unsafe fn await_result(function: impl Fn() -> *mut u8) -> impl Future<Output = ()> + Send {
-    let wait_for = function();
-    let task =
-        (!wait_for.is_null()).then(|| unsafe { EventSubscription::from_handle(wait_for as usize) });
-    AwaitResult { task }
-}
-
-/// The call of an async import, see [`await_result`].
-struct AwaitResult {
-    // the completion of the callee, `None` once it completed
-    task: Option<EventSubscription>,
-}
-
-impl Future for AwaitResult {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        match &self.task {
-            None => Poll::Ready(()),
-            Some(task) => {
-                if task.ready() {
-                    self.task = None;
-                    Poll::Ready(())
-                } else {
-                    #[cfg(feature = "trace")]
-                    println!("await_result sub {:x?} pending", task.handle());
-                    context_set_wait(cx, task.dup());
-                    Poll::Pending
-                }
-            }
-        }
+pub unsafe fn await_result<T, L: FnOnce() -> T + Unpin>(
+    wait_for: usize,
+    lift: L,
+) -> AwaitResult<T, L> {
+    AwaitResult {
+        task: (wait_for != 0).then(|| unsafe { EventSubscription::from_handle(wait_for) }),
+        lift: Some(lift),
     }
 }
 
-impl Drop for AwaitResult {
+/// The call of an async import, see [`await_result`].
+#[doc(hidden)]
+pub struct AwaitResult<T, L: FnOnce() -> T + Unpin> {
+    // the completion of the callee, `None` once it completed
+    task: Option<EventSubscription>,
+    // `None` once the results are lifted
+    lift: Option<L>,
+}
+
+impl<T, L: FnOnce() -> T + Unpin> Future for AwaitResult<T, L> {
+    type Output = T;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        if let Some(task) = &self.task {
+            if !task.ready() {
+                #[cfg(feature = "trace")]
+                println!("await_result sub {:x?} pending", task.handle());
+                context_set_wait(cx, task.dup());
+                return Poll::Pending;
+            }
+            self.task = None;
+        }
+        let lift = self.lift.take().expect("polled after completion");
+        Poll::Ready(lift())
+    }
+}
+
+impl<T, L: FnOnce() -> T + Unpin> Drop for AwaitResult<T, L> {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            // returns right away if the call has completed meanwhile
-            let _cancelled = symmetric_executor::cancel_task(task);
+        // returns right away if the call has completed meanwhile
+        let cancelled = self.task.take().is_some_and(symmetric_executor::cancel_task);
+        if let (false, Some(lift)) = (cancelled, self.lift.take()) {
+            // nobody is interested in the results, but they are owned by us
+            drop(lift());
         }
     }
 }

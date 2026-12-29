@@ -35,7 +35,9 @@ Runtimes using it: `rust-client` (Rust guests), `c-client`, `cpp-client` (C++17
 - Callee: registers on its cancel event; on cancellation it drops its state
   (arguments included) and calls `activate-cancelled`. A callee without
   `link-cancel` runs to completion while the caller waits.
-- Rust: dropping a pending import future cancels; export tasks (also those
+- Rust: dropping a pending import future cancels, then frees the arguments
+  (`ArgumentBuffers`) and, if the call completed nevertheless, lifts and drops
+  the results (`await_result`); export tasks (also those
   queued by backpressure) are cancellable. C: `subtask_cancel` /
   `task_cancel` / `EVENT_CANCEL`. C++20: destroying a pending `wit::Task` of
   an import cancels, exported coroutines are destroyed on cancellation.
@@ -90,11 +92,6 @@ Executor and protocol:
   `cancel-task` always waits.
 
 Runtimes:
-- Rust: import arguments kept in `_deallocate` (lists, owned strings) leak when
-  the import future is dropped mid-call; fixing it needs a drop guard in the
-  generated code. When `cancel-task` reports a normal completion the results
-  written by the callee are not lifted, so owned results (strings, lists,
-  resources) leak.
 - C: `cancel-import` with the C runner is an expected failure, it asserts the
   canonical STARTING state while symmetric calls start right away (the callee
   queues them). The global wake generator of `wit_async_support.c` is never

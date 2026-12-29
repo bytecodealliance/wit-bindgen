@@ -108,6 +108,16 @@ test_callback_code_t exports_test_many_callback(test_event_t *event) {
   abort();
 }
 
+test_callback_code_t exports_test_make(uint32_t v) {
+  exports_test_make_return(exports_test_constructor_thing(v));
+  return TEST_CALLBACK_CODE_EXIT;
+}
+
+test_callback_code_t exports_test_make_callback(test_event_t *event) {
+  (void)event;
+  abort();
+}
+
 test_callback_code_t exports_test_simple(void) {
   exports_test_simple_return(42);
   return TEST_CALLBACK_CODE_EXIT;

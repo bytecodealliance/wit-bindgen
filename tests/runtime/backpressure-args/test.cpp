@@ -48,4 +48,6 @@ wit::Task<uint64_t> i::Many(Numbers n1, Numbers n2, Numbers n3, Numbers n4, Thin
     co_return sum(n1) + sum(n2) + sum(n3) + sum(n4) + t->Value() + x;
 }
 
+wit::Task<i::Thing::Owned> i::Make(uint32_t v) { co_return Thing::New(v); }
+
 wit::Task<uint32_t> i::Simple() { co_return 42; }

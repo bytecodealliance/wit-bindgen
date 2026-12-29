@@ -906,11 +906,11 @@ pub mod vtable{ordinal} {{
             && symmetric::has_non_canonical_list_rust(self.resolve, &func.params)
         {
             self.needs_deallocate = true;
-            let _ = self.path_to_std_alloc_module();
-            let vec = self.path_to_vec();
+            // frees the memory when the function is done or its future is dropped
+            let rt = self.r#gen.runtime_path().to_string();
             uwriteln!(
                 self.src,
-                "let mut _deallocate: {vec}<(*mut u8, _rt::alloc::Layout)> = {vec}::new();"
+                "let mut _deallocate = {rt}::ArgumentBuffers::new();"
             );
         }
         self.src.push_str("unsafe {\n");

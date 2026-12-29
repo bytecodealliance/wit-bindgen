@@ -26,6 +26,8 @@ pub(super) struct FunctionBindgen<'a, 'b> {
     /// Symmetric async exports: the code calling `start_task` was generated
     /// (after lifting the arguments), the caller only has to close it.
     pub task_started: bool,
+    /// Inside of the closure which lifts the results of a symmetric async import
+    lifting_results: bool,
     always_owned: bool,
     /// The lowered values are handed over to the receiver (the payload of a
     /// symmetric future or stream), they must neither be freed nor borrowed.
@@ -56,6 +58,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             import_return_pointer_area_align: Default::default(),
             handle_decls: Vec::new(),
             task_started: false,
+            lifting_results: false,
             always_owned,
             handover: false,
             return_self,
@@ -921,7 +924,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     && self.r#gen.needs_deallocate
                 {
                     self.push_str(&format!(
-                        "if !{result}.is_null() {{ _deallocate.push(({result}, {layout})); }}\n"
+                        "if !{result}.is_null() {{ _deallocate.push({result}, {layout}); }}\n"
                     ));
                 }
                 // self.push_str(&format!(
@@ -995,7 +998,7 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                         // same as for lists: free it after the call
                         uwriteln!(
                             self.src,
-                            "if !{result}.is_null() {{ _deallocate.push(({result}, {layout})); }}"
+                            "if !{result}.is_null() {{ _deallocate.push({result}, {layout}); }}"
                         );
                     }
                 }
@@ -1161,25 +1164,28 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 self.push_str(&operands.join(", "));
                 if async_ {
                     self.push_str(") as usize;\n");
-                    self.push_str("wit_bindgen::rt::async_support::await_result(move || wait_for as *mut u8).await;\n");
-                    if sig.retptr
-                        && let Some(ptr) = operands.last()
-                        && self.src.contains(&format!("let {ptr} = ret_area.0"))
-                    {
-                        // same reason: get the pointer to the result again
-                        let ptr = ptr.clone();
-                        uwriteln!(
-                            self.src,
-                            "let {ptr} = ret_area.0.as_mut_ptr().cast::<u8>();"
-                        );
+                    let retptr = operands.last().filter(|_| sig.retptr);
+                    if let Some(ptr) = retptr {
+                        // same reason, the closure below captures it
+                        uwriteln!(self.src, "let result_ptr = {ptr} as usize;");
                     }
+                    // The closure (completed by `Instruction::Return`) lifts the
+                    // results. It is called as well if the call completed, but
+                    // the future is dropped, to drop the results.
+                    let async_support = self.r#gen.r#gen.async_support_path();
+                    uwriteln!(
+                        self.src,
+                        "{async_support}::await_result(wait_for, move || {{"
+                    );
+                    if let Some(ptr) = retptr {
+                        uwriteln!(self.src, "let {ptr} = result_ptr as *mut u8;");
+                    }
+                    self.lifting_results = true;
                 } else {
                     self.push_str(");\n");
                 }
-                if self.r#gen.needs_deallocate {
-                    self.push_str(&format!("for (ptr,layout) in _deallocate.drain(..) {{ _rt::alloc::dealloc(ptr, layout); }}\n"));
-                    self.r#gen.needs_deallocate = false;
-                }
+                // `_deallocate` is dropped at the end of the function
+                self.r#gen.needs_deallocate = false;
             }
 
             Instruction::CallInterface { func, async_ } => {
@@ -1332,6 +1338,18 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
             Instruction::Return { amt, .. } => {
                 assert!(self.return_self.is_none() || *amt == 0);
+
+                if mem::take(&mut self.lifting_results) {
+                    // see `CallWasm`
+                    assert!(*amt <= 1);
+                    let result = operands.first().map_or("", |s| s.as_str());
+                    uwrite!(self.src, "{result}\n}}).await");
+                    if self.return_self.is_some() {
+                        self.push_str(";\nself");
+                    }
+                    self.push_str("\n");
+                    return;
+                }
 
                 match amt {
                     0 => {
