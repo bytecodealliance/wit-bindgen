@@ -2120,6 +2120,7 @@ impl CppInterfaceGenerator<'_> {
                     );
                     let ret_area_decl = f.emit_ret_area_if_needed();
                     let needs_argument_buffers = f.needs_argument_buffers;
+                    let needs_borrowed_handles = f.needs_borrowed_handles;
                     let mut code = format!("{}{}", ret_area_decl, String::from(f.src));
                     if needs_argument_buffers {
                         self.r#gen.dependencies.needs_memory = true;
@@ -2134,6 +2135,14 @@ impl CppInterfaceGenerator<'_> {
                                 ~ArgumentBuffers() { for (void* i: list) { free(i); } }
                             };
                             auto _argument_buffers = std::make_shared<ArgumentBuffers>();\n",
+                        );
+                    }
+                    if needs_borrowed_handles {
+                        self.r#gen.dependencies.needs_wit = true;
+                        // shared because a std::future outlives this function
+                        code.insert_str(
+                            0,
+                            "auto _borrowed_handles = std::make_shared<wit::BorrowedHandles>();\n",
                         );
                     }
                     if self.r#gen.opts.std_future_api()
@@ -2828,6 +2837,13 @@ impl CppInterfaceGenerator<'_> {
                         Flavor::Argument(
                             AbiVariant::GuestImport | AbiVariant::GuestImportAsync,
                         ) => typename.push_str("&&"),
+                        // a reference would dangle, an imported resource is
+                        // returned by value
+                        Flavor::Result(
+                            AbiVariant::GuestExport
+                            | AbiVariant::GuestExportAsync
+                            | AbiVariant::GuestExportAsyncStackful,
+                        ) if !is_exported => (),
                         Flavor::Argument(
                             AbiVariant::GuestExport
                             | AbiVariant::GuestExportAsync
@@ -3129,6 +3145,13 @@ impl CppInterfaceGenerator<'_> {
             }
             uwriteln!(self.r#gen.h_src.src, "}};");
         }
+    }
+
+    /// Whether the resource (or what an alias created by `use` refers to) is
+    /// implemented by this component
+    fn is_exported_resource(&self, id: TypeId) -> bool {
+        let id = wit_bindgen_core::dealias(self.resolve, id);
+        self.is_exported_type(&self.resolve.types[id])
     }
 
     fn is_exported_type(&self, ty: &TypeDef) -> bool {
@@ -3666,6 +3689,8 @@ struct FunctionBindgen<'a, 'b> {
     needs_dealloc: bool,
     /// temporary buffers of lists and maps passed to a symmetric import
     needs_argument_buffers: bool,
+    /// imported resources borrowed by the arguments of an export
+    needs_borrowed_handles: bool,
     has_result: bool,
     leak_on_insertion: Option<String>,
     return_pointer_area_size: ArchitectureSize,
@@ -3705,6 +3730,7 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             variant: AbiVariant::GuestImport,
             needs_dealloc: false,
             needs_argument_buffers: false,
+            needs_borrowed_handles: false,
             has_result: false,
             leak_on_insertion: None,
             return_pointer_area_size: Default::default(),
@@ -4602,7 +4628,15 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                                 &self.namespace,
                                 Flavor::Argument(self.variant),
                             );
-                            results.push(format!("std::ref(*({tname} *){op})"));
+                            if self.r#gen.is_exported_resource(*ty) {
+                                results.push(format!("std::ref(*({tname} *){op})"));
+                            } else {
+                                // `op` is a handle, not the address of an object
+                                self.needs_borrowed_handles = true;
+                                results.push(format!(
+                                    "std::cref(_borrowed_handles->lift<{tname}>({op}))"
+                                ));
+                            }
                         }
                     },
                 }
@@ -5162,6 +5196,10 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                             .join(", "),
                     );
                     self.push_str(");\n");
+                }
+                if self.needs_borrowed_handles {
+                    // has to happen before the task returns
+                    uwriteln!(self.src, "_borrowed_handles->clear();");
                 }
                 if self.needs_dealloc {
                     uwriteln!(

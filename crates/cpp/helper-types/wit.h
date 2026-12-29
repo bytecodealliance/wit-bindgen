@@ -387,6 +387,29 @@ public:
   ResourceImportBase &operator=(ResourceImportBase const &r) = delete;
 };
 
+/// Wrappers of the imported resources which were lent (`borrow`) to an exported
+/// function, they live until the function is done.
+class BorrowedHandles {
+  std::vector<std::shared_ptr<void>> objects;
+
+public:
+  template <class T> T const &lift(ResourceImportBase::handle_t handle) {
+#ifdef WIT_SYMMETRIC
+    // the caller keeps the (uncounted) handle, never drop it
+    std::shared_ptr<T> object(new T(ResourceImportBase(handle)), [](T *obj) {
+      (void)obj->into_handle();
+      delete obj;
+    });
+#else
+    // the callee has to drop the borrowed handle before it returns
+    std::shared_ptr<T> object(new T(ResourceImportBase(handle)));
+#endif
+    objects.push_back(object);
+    return *object;
+  }
+  void clear() { objects.clear(); }
+};
+
 enum SubtaskState : uint32_t {
   SUBTASK_STARTING = 0,
   SUBTASK_STARTED = 1,

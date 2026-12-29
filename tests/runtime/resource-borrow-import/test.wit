@@ -1,0 +1,47 @@
+//@ dependencies = ['intermediate', 'leaf']
+//@ wac = 'compose.wac'
+
+// The exported functions of `intermediate` borrow a resource which
+// `intermediate` imports, i.e. it gets handles and not its own objects.
+package test:resource-borrow-import;
+
+interface things {
+  resource thing {
+    constructor(v: u32);
+    get: func() -> u32;
+  }
+
+  // number of things which exist
+  alive: func() -> u32;
+}
+
+interface user {
+  use things.{thing};
+
+  record pair {
+    a: borrow<thing>,
+    b: borrow<thing>,
+  }
+
+  one: func(a: borrow<thing>) -> u32;
+  two: func(p: pair) -> u32;
+  maybe: func(a: option<borrow<thing>>) -> u32;
+  sum: func(a: borrow<thing>, b: borrow<thing>) -> thing;
+  later: async func(a: borrow<thing>) -> u32;
+}
+
+world leaf {
+  export things;
+}
+
+world intermediate {
+  import things;
+  export user;
+}
+
+world runner {
+  import things;
+  import user;
+
+  export run: async func();
+}
