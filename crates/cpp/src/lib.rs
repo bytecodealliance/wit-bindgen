@@ -4609,6 +4609,11 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                                     self.src,
                                     "auto {var} = {tname}::Owned({tname}::ResourceRep({op}));"
                                 );
+                                // The index of the handle changes when it is passed between
+                                // components (with the symmetric ABI it is the address).
+                                if !self.r#gen.r#gen.opts.symmetric {
+                                    uwriteln!(self.src, "{var}->handle = {op};");
+                                }
                             } else {
                                 // Imported resources construct from ResourceImportBase
                                 uwriteln!(
