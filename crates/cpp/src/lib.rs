@@ -3736,6 +3736,22 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
         uwriteln!(self.src, "_argument_buffers->list.push_back({ptr});");
     }
 
+    /// The value `op` was lowered without copying it (to `ptr` and `len`), and
+    /// the receiver takes care of the memory.
+    ///
+    /// The arguments of symmetric imports are only borrowed by the callee.
+    fn leak_lowered(&mut self, op: &str, ptr: &str, len: &str) {
+        if self.r#gen.r#gen.opts.symmetric {
+            match self.variant {
+                AbiVariant::GuestImport => return,
+                // a std::future outlives the arguments of the function
+                AbiVariant::GuestImportAsync => self.free_after_call_if(ptr, &format!("{len} > 0")),
+                _ => {}
+            }
+        }
+        uwriteln!(self.src, "{op}.leak();\n");
+    }
+
     fn free_after_call_if(&mut self, ptr: &str, condition: &str) {
         uwriteln!(self.src, "if ({condition}) {{");
         self.free_after_call(ptr);
@@ -4018,6 +4034,15 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
     }
 }
 
+/// no std::move of locals in return (copy elision)
+fn without_move(value: &str) -> &str {
+    if value.starts_with("std::move(") && !value.contains('.') {
+        &value[9..]
+    } else {
+        value
+    }
+}
+
 fn is_variable(arg: &str) -> bool {
     !arg.is_empty() && arg.chars().all(|c| char::is_alphanumeric(c) || c == '_')
 }
@@ -4156,11 +4181,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 if realloc.is_none() {
                     results.push(ptr);
                 } else {
-                    if !(self.r#gen.r#gen.opts.symmetric
-                        && matches!(self.variant, AbiVariant::GuestImport))
-                    {
-                        uwriteln!(self.src, "{}.leak();\n", operands[0]);
-                    }
+                    self.leak_lowered(&operands[0], &ptr, &len);
                     results.push(ptr);
                 }
                 results.push(len);
@@ -4184,11 +4205,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 if realloc.is_none() {
                     results.push(ptr);
                 } else {
-                    if !(self.r#gen.r#gen.opts.symmetric
-                        && matches!(self.variant, AbiVariant::GuestImport))
-                    {
-                        uwriteln!(self.src, "{}.leak();\n", operands[0]);
-                    }
+                    self.leak_lowered(&operands[0], &ptr, &len);
                     results.push(ptr);
                 }
                 results.push(len);
@@ -4200,11 +4217,15 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 let ptr = format!("_ptr{tmp}",);
                 let len = format!("_len{tmp}",);
                 self.push_str(&format!("auto&& {val} = {};\n", operands[0]));
-                if self.r#gen.r#gen.opts.symmetric {
+                if self.r#gen.r#gen.opts.symmetric || self.variant == AbiVariant::GuestImportAsync {
                     // Natively the layout of the C++ types can differ from the
                     // ABI (e.g. std::tuple and std::string_view of libstdc++
                     // store their elements in reverse), and the arguments of
                     // an import are constant. So don't lower in place.
+                    //
+                    // Neither for async imports: these own their arguments, and
+                    // a handle written in place would be dropped with them,
+                    // although it was passed to the callee.
                     let size = self
                         .r#gen
                         .sizes
@@ -4268,11 +4289,7 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 if realloc.is_none() {
                     results.push(ptr);
                 } else {
-                    if !(self.r#gen.r#gen.opts.symmetric
-                        && matches!(self.variant, AbiVariant::GuestImport))
-                    {
-                        uwriteln!(self.src, "{}.leak();\n", operands[0]);
-                    }
+                    uwriteln!(self.src, "{}.leak();\n", operands[0]);
                     results.push(ptr);
                 }
                 results.push(len);
@@ -5130,9 +5147,17 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                 } else if self.variant == AbiVariant::GuestImportAsync
                     && self.r#gen.r#gen.opts.symmetric
                 {
-                    // the event is null if the call has completed already,
-                    // destroying the coroutine while it waits cancels the call
-                    uwriteln!(self.src, "co_await wit::detail::ImportAwaiter{{ret}};");
+                    // The rest of the function lifts the results (closed by
+                    // `Return`). This is done as well if the call completed, but
+                    // the coroutine is destroyed, to drop the results.
+                    let result_type = match &wit_func.result {
+                        Some(ty) => {
+                            self.r#gen
+                                .type_name(ty, &self.namespace, Flavor::Result(self.variant))
+                        }
+                        None => "void".to_string(),
+                    };
+                    uwriteln!(self.src, "auto _lift = [=]() mutable -> {result_type} {{");
                 } else if self.variant == AbiVariant::GuestImportAsync {
                     uwriteln!(
                             self.src,
@@ -5257,32 +5282,26 @@ impl<'a, 'b> Bindgen for FunctionBindgen<'a, 'b> {
                     0 => uwriteln!(self.src, "}});"),
                     _ => {
                         assert!(*amt == operands.len() && *amt == 1);
-                        // no std::move of locals in return (copy elision)
-                        let value = if operands[0].starts_with("std::move(")
-                            && !operands[0].contains('.')
-                        {
-                            &operands[0][9..]
-                        } else {
-                            &operands[0][..]
-                        };
+                        let value = without_move(&operands[0]);
                         uwriteln!(self.src, "return {value};\n}});");
                     }
                 }
             }
-            abi::Instruction::Return { amt, func }
+            abi::Instruction::Return { amt, .. }
                 if self.variant == AbiVariant::GuestImportAsync
                     && self.r#gen.r#gen.opts.symmetric =>
             {
-                // the import is a coroutine, the results were read from the
-                // return area after the call completed
-                match amt {
-                    0 => uwriteln!(self.src, "co_return;"),
-                    _ => {
-                        assert!(*amt == operands.len() && *amt == 1);
-                        let _ = func;
-                        uwriteln!(self.src, "co_return {};", operands[0]);
-                    }
+                // closes the lambda lifting the results (see `CallWasm`)
+                if *amt != 0 {
+                    assert!(*amt == operands.len() && *amt == 1);
+                    uwriteln!(self.src, "return {};", without_move(&operands[0]));
                 }
+                // the event is null if the call has completed already,
+                // destroying the coroutine while it waits cancels the call
+                uwriteln!(
+                    self.src,
+                    "}};\nco_return co_await wit::detail::ImportAwaiter<decltype(_lift)>{{ret, _lift}};"
+                );
             }
             abi::Instruction::Return { amt, func } => {
                 match amt {

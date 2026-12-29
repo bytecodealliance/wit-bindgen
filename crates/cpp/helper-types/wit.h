@@ -637,11 +637,15 @@ struct EventAwaiter {
 /// awaiting coroutine (e.g. the `wit::Task` of the import) while the call is
 /// still in progress cancels the call (`cancel-task`), which returns once the
 /// callee no longer accesses the arguments and the results.
-struct ImportAwaiter : EventAwaiter {
+///
+/// `lift` reads the results once the call has completed. If the coroutine is
+/// destroyed then, they are lifted and dropped.
+template <class L> struct ImportAwaiter : EventAwaiter {
   // a copy of the subscription to cancel the call with
   uint8_t *task = nullptr;
+  L &lift;
 
-  explicit ImportAwaiter(void *e) : EventAwaiter(e) {
+  ImportAwaiter(void *e, L &l) : EventAwaiter(e), lift(l) {
     if (event) {
       task = WIT_SYM_EXE(X5BmethodX5Devent_subscriptionX2Edup)(event);
     }
@@ -658,10 +662,18 @@ struct ImportAwaiter : EventAwaiter {
       }
       state = nullptr;
       registration = nullptr;
-      WIT_SYM_EXE(cancel_task)(task);
+      if (!WIT_SYM_EXE(cancel_task)(task)) {
+        // completed nevertheless
+        (void)lift();
+      }
     } else {
       WIT_SYM_EXE(X5Bresource_dropX5Devent_subscription)(task);
     }
+  }
+
+  auto await_resume() {
+    EventAwaiter::await_resume();
+    return lift();
   }
 };
 

@@ -40,7 +40,8 @@ Runtimes using it: `rust-client` (Rust guests), `c-client`, `cpp-client` (C++17
   the results (`await_result`); export tasks (also those
   queued by backpressure) are cancellable. C: `subtask_cancel` /
   `task_cancel` / `EVENT_CANCEL`. C++20: destroying a pending `wit::Task` of
-  an import cancels, exported coroutines are destroyed on cancellation.
+  an import cancels and drops the results if the call completed nevertheless
+  (`ImportAwaiter`), exported coroutines are destroyed on cancellation.
   C++17: no cancellation (see crates/cpp/DESIGN.md).
 
 ## Backpressure
