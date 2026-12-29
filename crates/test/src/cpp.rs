@@ -310,6 +310,11 @@ impl LanguageMethods for Cpp {
         .arg("-c")
         .arg("-o")
         .arg(verify.artifacts_dir.join("tmp.o"));
+        if runner.is_symmetric() {
+            // for async_support.h
+            let client_dir = std::env::current_dir()?.join("crates/symmetric_executor/cpp-client");
+            cmd.arg("-I").arg(client_dir);
+        }
         runner.run_command(&mut cmd)?;
         Ok(())
     }
@@ -331,27 +336,5 @@ impl LanguageMethods for Cpp {
         } else {
             Vec::new()
         }
-    }
-
-    fn should_fail_runtime1(
-        &self,
-        runner: &Runner,
-        test: &crate::Test,
-        component: &crate::Component,
-    ) -> bool {
-        runner.is_symmetric()
-            && matches!(component.kind, crate::Kind::Test)
-            && (test.name == "resources" || test.name == "resource_borrow_in_record")
-    }
-
-    fn should_fail_runtime2(
-        &self,
-        runner: &Runner,
-        name: &str,
-        component: &crate::Component,
-    ) -> bool {
-        // dbg!(runner);
-        runner.is_symmetric()
-            && (matches!(component.kind, crate::Kind::Test) && name == "param-ownership")
     }
 }

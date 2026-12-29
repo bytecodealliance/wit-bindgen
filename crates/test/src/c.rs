@@ -84,43 +84,14 @@ impl LanguageMethods for C {
         verify(runner, v, clang(runner))
     }
 
-    fn should_fail_runtime1(
-        &self,
-        runner: &Runner,
-        test: &crate::Test,
-        component: &crate::Component,
-    ) -> bool {
-        // Resources exported by symmetric components are not supported yet
-        // (there are no `resource-new`/`resource-rep` and destructors are
-        // not hooked up), these components don't compile.
-        let file = component
-            .path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        runner.is_symmetric()
-            && matches!(
-                (test.name.as_str(), file),
-                ("accessors", "test")
-                    | ("resources", "resources")
-                    | ("resource-import-and-export", "intermediate")
-                    | ("resource-borrow", "test")
-                    | ("autodrop-borrows", "autodropper" | "exporter")
-            )
-    }
-
     fn should_fail_runtime2(
         &self,
         runner: &Runner,
         name: &str,
-        component: &crate::Component,
+        _component: &crate::Component,
     ) -> bool {
         runner.is_symmetric()
             && (
-                // The C runner passes a list of lists it never allocated
-                // (`a.ptr` is uninitialized), which is harmless in a wasm
-                // module but crashes when running natively.
-                matches!(component.kind, crate::Kind::Runner) && name == "lists"
                 // `cancel-import`: the C callee calls `backpressure_inc`, which
                 // the C support of the symmetric ABI doesn't implement (aborts).
                 // The C runner expects an import to stay in the "starting"
@@ -128,7 +99,10 @@ impl LanguageMethods for C {
                 // is cancelled there, but symmetric calls start right away
                 // (they are queued by the callee) and own their arguments.
                 // Cancelling a running call works in both directions.
-                || name == "cancel-import"
+                name == "cancel-import"
+                // `intermediate` has to be linked to `toplevel-export` of the
+                // leaf, see `should_fail_runtime2` of Rust
+                || name == "resource-import-and-export"
             )
     }
 
@@ -317,6 +291,10 @@ fn verify(runner: &Runner, verify: &Verify<'_>, compiler: PathBuf) -> Result<()>
     .arg("-c")
     .arg("-o")
     .arg(verify.artifacts_dir.join("tmp.o"));
+    if runner.is_symmetric() {
+        // for wit_async_support.h
+        cmd.arg("-I").arg(c_client_dir()?);
+    }
     runner.run_command(&mut cmd)?;
     Ok(())
 }

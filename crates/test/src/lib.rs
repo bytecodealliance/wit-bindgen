@@ -565,10 +565,6 @@ impl Runner {
                     args.push(arg.to_string());
                 }
 
-                if self.is_symmetric() {
-                    args.push(String::from("--symmetric"))
-                }
-
                 codegen_tests.push((
                     language.clone(),
                     test.to_owned(),
@@ -1465,6 +1461,13 @@ const SYMMETRIC_EXPECTED_FAILURES: &[(&str, &[&str])] = &[
     // symmetric runtime completes the write only partly then).
     ("simple-stream-payload", &["runner.c", "test_cpp17.cpp"]),
     ("simple-stream-payload", &["runner.rs", "test_cpp17.cpp"]),
+    // "utf16": the C components of this test use UTF-16 strings, but there is no
+    // transcoding between directly linked components.
+    ("strings", &["runner.c", "test.cpp"]),
+    ("strings", &["runner.c", "test-symmetric.cpp"]),
+    ("strings", &["runner.c", "test.rs"]),
+    ("strings", &["runner.rs", "test.c"]),
+    ("strings", &["runner.cpp", "test.c"]),
 ];
 
 fn should_fail_combination(runner: &Runner, name: &str, files: &[&str]) -> bool {

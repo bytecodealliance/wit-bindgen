@@ -137,6 +137,14 @@ impl LanguageMethods for Rust {
                 &test_runner.join("src/main.rs"),
                 r#"
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A panic can block while it cancels a pending call, don't stall all tests.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        eprintln!("timeout");
+        // `exit` would run destructors, which can block as well
+        std::process::abort();
+    });
+
     // Set LD_LIBRARY_PATH to current directory
     // doesn't work for some reason ...
     // unsafe { env::set_var("LD_LIBRARY_PATH", ".") };
@@ -369,7 +377,8 @@ path = 'lib.rs'
         let mut dylibs = Vec::new();
         let manifest_dir = compile.component.path.parent().unwrap();
 
-        let wasi_sdk_path = if link_shared {
+        // symmetric shared objects are linked by the native toolchain
+        let wasi_sdk_path = if link_shared && !runner.is_symmetric() {
             let path = runner.opts.c.wasi_sdk_path.as_ref();
             Some(path.ok_or_else(|| anyhow::anyhow!("need a wasi-sdk-path"))?)
         } else {
@@ -386,7 +395,14 @@ path = 'lib.rs'
             for flag in Vec::from(config.rustflags.clone()) {
                 cmd.arg(flag);
             }
-            if link_shared {
+            if link_shared && runner.is_symmetric() {
+                cmd.arg("-L").arg(&compile.artifacts_dir);
+                // find the `extern_dylibs` when running
+                cmd.arg(format!(
+                    "-Clink-arg=-Wl,-rpath,{}",
+                    compile.artifacts_dir.display()
+                ));
+            } else if link_shared {
                 cmd.arg("-Clink-arg=-shared");
                 cmd.arg("-Clink-self-contained=n");
                 cmd.arg(&format!(
@@ -459,7 +475,7 @@ path = 'lib.rs'
         }
         runner.run_command(&mut cmd)?;
 
-        if link_shared {
+        if link_shared && !runner.is_symmetric() {
             let libc_so = wasi_sdk_path.unwrap().join(&format!(
                 "share/wasi-sysroot/lib/{}/libc.so",
                 runner.opts.rust.rust_target,
@@ -533,8 +549,8 @@ mod core {}
     ) -> bool {
         runner.is_symmetric()
             && ((test.name == "resource_floats" && component.name != "leaf")
-                || test.name == "map"
-                || test.name == /*rust*/"with-types")
+                // the runner fakes a resource with 32 bit handles
+                || (test.name == /*rust*/"with-types" && component.name == "runner"))
     }
 
     fn should_fail_runtime2(
