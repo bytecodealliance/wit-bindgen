@@ -458,6 +458,7 @@ path = 'lib.rs'
         }
         compile_cdylib(&mut cmd);
         if runner.is_symmetric() {
+            cmd.arg(format!("-Clink-arg={}", crate::SYMMETRIC_LINK_ARG));
             // the generated import libraries live next to the bindings
             cmd.arg(&format!("-Lnative={}", compile.artifacts_dir.display()));
             let has_link_name = compile
@@ -548,17 +549,10 @@ mod core {}
         _component: &crate::Component,
     ) -> bool {
         runner.is_symmetric()
-            && (
-                // `spawn_local` polls the task right away and `block_on` runs the
-                // whole symmetric executor, including tasks which were spawned
-                // outside of it.
-                name == "block-on-spawn"
-                // `intermediate` imports `toplevel-import`, which the wasm
-                // composition (compose.wac) satisfies with the
-                // `toplevel-export` of `leaf-toplevel`; symmetric linking
-                // resolves by symbol name only, so it stays undefined.
-                || name == "resource-import-and-export"
-            )
+            // `spawn_local` polls the task right away and `block_on` runs the
+            // whole symmetric executor, including tasks which were spawned
+            // outside of it.
+            && name == "block-on-spawn"
     }
 }
 

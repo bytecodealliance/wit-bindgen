@@ -1,5 +1,6 @@
 //@ dependencies = ['intermediate', 'leaf-thing', 'leaf-toplevel']
 //@ wac = 'compose.wac'
+//@ symmetric-renames.intermediate.toplevel-import = 'leaf-toplevel.toplevel-export'
 
 package test:resource-import-and-export;
 

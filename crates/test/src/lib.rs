@@ -993,7 +993,8 @@ impl Runner {
     ///
     /// Components that also export an interface they import (the bindings then
     /// name the imports `imp_...`) additionally get `libimp_W.so`, which
-    /// forwards to the symbols of `libW.so`.
+    /// forwards to the symbols of `libW.so`. It also provides the exports which
+    /// are imported under a different name (`symmetric-renames`).
     fn symmetric_import_libs(
         &self,
         test: &Test,
@@ -1020,6 +1021,15 @@ impl Runner {
                 .arg("--symmetric");
             if matches!(component.kind, Kind::Test) {
                 cmd.arg("--forward-prefix").arg("imp_");
+                let renames = test.config.symmetric_renames.get(&component.bindgen.world);
+                for (import, target) in renames.into_iter().flatten() {
+                    let (target_world, export) = target
+                        .split_once('.')
+                        .with_context(|| format!("expected `world.export`, got `{target}`"))?;
+                    if target_world == world {
+                        cmd.arg("--rename").arg(format!("{import}={export}"));
+                    }
+                }
                 libs.push(format!("imp_{world}"));
             }
             self.run_command(&mut cmd)?;
@@ -1423,6 +1433,11 @@ impl<'a> StepResult<'a> {
     }
 }
 
+/// Symmetric components have to call their own functions, even if another
+/// component exports the same interface (and comes first in the search order of
+/// the dynamic linker). Variables aren't affected, the C runtime shares them.
+const SYMMETRIC_LINK_ARG: &str = "-Wl,-Bsymbolic-functions";
+
 /// Combinations of components (file names, the runner first) of a runtime test
 /// which are expected to fail with the symmetric ABI. The
 /// `should_fail_runtime2` of the languages can only judge one component at a
@@ -1455,6 +1470,13 @@ const SYMMETRIC_EXPECTED_FAILURES: &[(&str, &[&str])] = &[
     // in flight, but test.c asserts that its first read completes synchronously.
     ("simple-stream", &["runner_cpp17.cpp", "test.c"]),
     ("simple-stream-payload", &["runner_cpp17.cpp", "test.c"]),
+    // "starting": the C runner expects an import to stay in the "starting"
+    // state under backpressure and to keep its arguments when it is cancelled
+    // there, but symmetric calls start right away (they are queued by the
+    // callee) and own their arguments.
+    ("cancel-import", &["runner.c", "test.c"]),
+    ("cancel-import", &["runner.c", "test.cpp"]),
+    ("cancel-import", &["runner.c", "test.rs"]),
     // "utf16": the C components of this test use UTF-16 strings, but there is no
     // transcoding between directly linked components.
     ("strings", &["runner.c", "test.cpp"]),

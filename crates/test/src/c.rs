@@ -84,28 +84,6 @@ impl LanguageMethods for C {
         verify(runner, v, clang(runner))
     }
 
-    fn should_fail_runtime2(
-        &self,
-        runner: &Runner,
-        name: &str,
-        _component: &crate::Component,
-    ) -> bool {
-        runner.is_symmetric()
-            && (
-                // `cancel-import`: the C callee calls `backpressure_inc`, which
-                // the C support of the symmetric ABI doesn't implement (aborts).
-                // The C runner expects an import to stay in the "starting"
-                // state under backpressure and to keep its arguments when it
-                // is cancelled there, but symmetric calls start right away
-                // (they are queued by the callee) and own their arguments.
-                // Cancelling a running call works in both directions.
-                name == "cancel-import"
-                // `intermediate` has to be linked to `toplevel-export` of the
-                // leaf, see `should_fail_runtime2` of Rust
-                || name == "resource-import-and-export"
-            )
-    }
-
     fn generate_bindings_prepare(
         &self,
         _runner: &Runner,
@@ -235,7 +213,9 @@ fn compile(runner: &Runner, compile: &Compile<'_>, compiler: PathBuf) -> Result<
             cmd.arg("-Wl,--skip-wit-component");
         }
     } else {
-        cmd.arg("--shared").arg("-fPIC");
+        cmd.arg("--shared")
+            .arg("-fPIC")
+            .arg(crate::SYMMETRIC_LINK_ARG);
         cmd.arg("-L").arg(compile.artifacts_dir);
         for lib in compile.link_libs {
             cmd.arg(format!("-l{lib}"));

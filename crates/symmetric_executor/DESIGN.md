@@ -41,6 +41,33 @@ Runtimes using it: `rust-client` (Rust guests), `c-client`, `cpp-client` (C++17
   an import cancels, exported coroutines are destroyed on cancellation.
   C++17: no cancellation (see crates/cpp/DESIGN.md).
 
+## Backpressure
+
+A callee with backpressure stores the lifted arguments of a new call and returns
+the subscription of its completion right away; the caller can't tell the
+difference to a started call. The call starts once the backpressure count of
+the component drops to zero. If it is cancelled before, the callee drops the
+owned handles among the arguments and calls `activate-cancelled`. Rust:
+`start_task` in `async_support.rs`, C: `wit_backpressure_queue`.
+
+## Linking
+
+Components are linked by symbol name, imports and exports of a function use the
+same name:
+
+- A component which imports and exports the same interface uses the prefix
+  `imp_` for the imports (functions and `[resource-drop]`), which
+  `wit-bindgen import-lib --forward-prefix imp_` provides for a given
+  implementation.
+- `wit-bindgen import-lib --rename IMPORT=EXPORT` connects an import to an export
+  of a different name, like `import: component.export` in a WAC file.
+- Link components with `-Wl,-Bsymbolic-functions`. Otherwise the dynamic linker
+  replaces the functions of a component by the ones of another component
+  exporting the same interface, e.g. a resource is destroyed by the wrong
+  destructor.
+- An imported resource which is only passed on (`use`) by a component without
+  `imp_` prefix is dropped by the first component exporting that interface.
+
 ## Open problems
 
 Executor and protocol:
@@ -66,18 +93,18 @@ Runtimes:
   generated code. When `cancel-task` reports a normal completion the results
   written by the callee are not lifted, so owned results (strings, lists,
   resources) leak.
-- C: `backpressure_inc`/`backpressure_dec` are not supported in symmetric mode
-  (abort); `cancel-import` with a C component is an expected failure for this
-  and because the C runner asserts the canonical STARTING state, while
-  symmetric calls start right away. The global wake generator of
-  `wit_async_support.c` is never dropped.
+- C: `cancel-import` with the C runner is an expected failure, it asserts the
+  canonical STARTING state while symmetric calls start right away (the callee
+  queues them). The global wake generator of `wit_async_support.c` is never
+  dropped. Async functions for which synchronous bindings are generated
+  ignore backpressure.
+- C++: `backpressure_inc`/`backpressure_dec` do nothing in symmetric mode.
 - C++17 (`--async-api future`): no cancellation; `lift_event` keeps its
   promise until the event fires.
 - Linking chains of components uses `imp_` forwarding trampolines
   (`--forward-prefix`, x86_64 and aarch64), a workaround.
 
 Tests and build:
-- `resource-import-and-export` needs the renaming done by its `compose.wac`.
 - C++ symmetric: `accessors/test.cpp` does not compile, `lists` crashes
   (SIGSEGV) in mixed Rust/C++ combinations, four mixed `strings` combinations
   with C fail, `param-ownership | runner-owning.cpp | test.cpp` passes despite

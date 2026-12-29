@@ -261,7 +261,7 @@ impl LanguageMethods for Cpp {
                     }
                 }
             }
-            cmd.arg("-shared");
+            cmd.arg("-shared").arg(crate::SYMMETRIC_LINK_ARG);
             cmd.arg("-L").arg(compile.artifacts_dir);
             for lib in compile.link_libs {
                 cmd.arg(format!("-l{lib}"));

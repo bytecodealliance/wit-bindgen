@@ -11,6 +11,10 @@ struct ImportLib {
     out_dir: Option<PathBuf>,
     /// External symbol names of everything the world exports.
     symbols: Vec<String>,
+    /// Additional names (from `--rename`) and the symbol each one refers to.
+    renamed: Vec<(String, String)>,
+    /// Which elements of `--rename` matched an export
+    used_renames: Vec<bool>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -30,12 +34,36 @@ pub struct Opts {
     /// without clashing with its own exports.
     #[cfg_attr(feature = "clap", clap(long))]
     pub forward_prefix: Option<String>,
+
+    /// Let the forwarding library provide an export of the world under the name
+    /// of a different import, in the form `IMPORT=EXPORT`.
+    ///
+    /// Symmetric components are linked by symbol name, so this is the
+    /// equivalent of `import: component.export` in a WAC file. Both names are
+    /// either functions of a world (`toplevel-import=toplevel-export`) or
+    /// interfaces with the same functions (`my:pkg/a=my:pkg/b`). The library is
+    /// called `libfwd_<world>.so` unless `--forward-prefix` is specified as
+    /// well. This option can be repeated.
+    #[cfg_attr(
+        feature = "clap",
+        clap(long = "rename", value_name = "IMPORT=EXPORT", value_parser = parse_rename)
+    )]
+    pub renames: Vec<(String, String)>,
+}
+
+#[cfg(feature = "clap")]
+fn parse_rename(s: &str) -> Result<(String, String)> {
+    let (import, export) = s
+        .split_once('=')
+        .with_context(|| format!("expected `IMPORT=EXPORT`, got `{s}`"))?;
+    Ok((import.to_string(), export.to_string()))
 }
 
 impl Opts {
     pub fn build(&self, out_dir: &Option<PathBuf>) -> Box<dyn WorldGenerator> {
         let mut r = ImportLib::default();
         r.opts = self.clone();
+        r.used_renames = vec![false; self.renames.len()];
         r.out_dir = out_dir.clone();
         uwriteln!(r.src, "use std::process::abort;");
         Box::new(r)
@@ -49,15 +77,28 @@ impl ImportLib {
         func: &wit_parser::Function,
         interface_name: Option<&wit_parser::WorldKey>,
     ) {
-        // todo!()
-        // println!("{func:?}");
-        let core_module_name = interface_name.map(|s| resolve.name_world_key(s));
-        //let export_name = func.legacy_core_export_name(core_module_name.as_deref());
-        let ext_name = make_external_symbol(
-            &core_module_name.unwrap_or("$root".into()),
-            &func.name,
-            abi::AbiVariant::GuestImport,
-        ) + symbol_extensions(func);
+        let module = interface_name.map(|s| resolve.name_world_key(s));
+        self.export_symbol(module.as_deref(), &func.name, symbol_extensions(func));
+    }
+
+    fn export_symbol(&mut self, module: Option<&str>, name: &str, extension: &str) {
+        let symbol = |module: Option<&str>, name: &str| {
+            make_external_symbol(
+                module.unwrap_or("$root"),
+                name,
+                abi::AbiVariant::GuestImport,
+            ) + extension
+        };
+        let ext_name = symbol(module, name);
+        for (i, (import, export)) in self.opts.renames.iter().enumerate() {
+            let renamed = match module {
+                Some(module) if module == export => symbol(Some(import), name),
+                None if name == export => symbol(None, import),
+                _ => continue,
+            };
+            self.renamed.push((renamed, ext_name.clone()));
+            self.used_renames[i] = true;
+        }
         self.symbols.push(ext_name.clone());
         uwriteln!(self.src, "#[no_mangle]");
         uwriteln!(
@@ -88,6 +129,12 @@ impl WorldGenerator for ImportLib {
     ) -> Result<()> {
         for (_name, func) in resolve.interfaces[id].functions.iter() {
             self.export_func(resolve, func, Some(name));
+        }
+        let module = resolve.name_world_key(name);
+        for (name, ty) in resolve.interfaces[id].types.iter() {
+            if matches!(resolve.types[*ty].kind, wit_parser::TypeDefKind::Resource) {
+                self.export_symbol(Some(&module), &format!("[resource-drop]{name}"), "");
+            }
         }
         Ok(())
     }
@@ -152,7 +199,23 @@ impl WorldGenerator for ImportLib {
 
         compile_cdylib(&rustpath, &libpath)?;
 
-        if let Some(prefix) = &self.opts.forward_prefix {
+        if let Some(unused) = self.used_renames.iter().position(|used| !used) {
+            bail!(
+                "`--rename`: world `{worldname}` has no export `{}`",
+                self.opts.renames[unused].1
+            );
+        }
+        if self.opts.forward_prefix.is_some() || !self.renamed.is_empty() {
+            let mut forwards = self.renamed.clone();
+            if let Some(prefix) = &self.opts.forward_prefix {
+                let all = self.symbols.iter().map(|s| (s, s));
+                let renamed = self.renamed.iter().map(|(new, old)| (new, old));
+                forwards.extend(
+                    all.chain(renamed)
+                        .map(|(new, old)| (format!("{prefix}{new}"), old.clone())),
+                );
+            }
+            let prefix = self.opts.forward_prefix.as_deref().unwrap_or("fwd_");
             let fwdname = format!("{prefix}{worldname}_forward.rs");
             let fwdpath = match &self.out_dir {
                 Some(path) => path.join(fwdname),
@@ -164,7 +227,7 @@ impl WorldGenerator for ImportLib {
                 None => fwdlib.into(),
             };
             let target = format!("lib{worldname}.{DLL_EXTENSION}");
-            std::fs::write(&fwdpath, forward_source(&self.symbols, prefix, &target))
+            std::fs::write(&fwdpath, forward_source(&forwards, &target))
                 .with_context(|| format!("failed to write {:?}", fwdpath))?;
             compile_cdylib(&fwdpath, &fwdlibpath)?;
         }
@@ -189,9 +252,10 @@ fn compile_cdylib(rustpath: &std::path::Path, libpath: &std::path::Path) -> Resu
     Ok(())
 }
 
-/// Source of a library defining `<prefix><symbol>` as a tail call to `symbol`
-/// of the library `target` (resolved with `dlsym` on that library only).
-fn forward_source(symbols: &[String], prefix: &str, target: &str) -> String {
+/// Source of a library defining the first symbol of each element as a tail call
+/// to the second one, which is a symbol of the library `target` (resolved with
+/// `dlsym` on that library only).
+fn forward_source(symbols: &[(String, String)], target: &str) -> String {
     let mut src = String::new();
     let n = symbols.len();
     uwriteln!(src, "use std::ffi::{{c_char, c_int, c_void}};");
@@ -202,7 +266,7 @@ fn forward_source(symbols: &[String], prefix: &str, target: &str) -> String {
         n.max(1)
     );
     uwriteln!(src, "static NAMES: [&[u8]; {}] = [", n);
-    for s in symbols {
+    for (_, s) in symbols {
         uwriteln!(src, "    b\"{s}\\0\",");
     }
     uwriteln!(src, "];");
@@ -241,13 +305,13 @@ fn forward_source(symbols: &[String], prefix: &str, target: &str) -> String {
     uwriteln!(src, "#[used]");
     uwriteln!(src, "#[unsafe(link_section = \".init_array\")]");
     uwriteln!(src, "static INIT: extern \"C\" fn() = init;");
-    for (i, s) in symbols.iter().enumerate() {
+    for (i, (s, _)) in symbols.iter().enumerate() {
         let off = i * 8;
         // naked functions so that the symbols are exported like any
         // `#[no_mangle]` function
         uwriteln!(src, "#[unsafe(no_mangle)]");
         uwriteln!(src, "#[unsafe(naked)]");
-        uwriteln!(src, "pub extern \"C\" fn {prefix}{s}() {{");
+        uwriteln!(src, "pub extern \"C\" fn {s}() {{");
         uwriteln!(src, "    #[cfg(target_arch = \"x86_64\")]");
         uwriteln!(
             src,
