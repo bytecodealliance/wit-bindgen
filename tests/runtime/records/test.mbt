@@ -2,12 +2,12 @@
 //@ path = 'gen/interface/test/records/to-test/stub.mbt'
 
 ///|
-pub fn multiple_results() -> (Byte, UInt) {
+pub fn multiple_results() -> (Byte, UInt16) {
   (4, 5)
 }
 
 ///|
-pub fn swap_tuple(a : (Byte, UInt)) -> (UInt, Byte) {
+pub fn swap_tuple(a : (Byte, UInt32)) -> (UInt32, Byte) {
   (a.1, a.0)
 }
 

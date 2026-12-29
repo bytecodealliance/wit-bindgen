@@ -58,7 +58,7 @@ pub async fn hold_stream(
 ///|
 pub async fn complete_now(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   42
 }
 

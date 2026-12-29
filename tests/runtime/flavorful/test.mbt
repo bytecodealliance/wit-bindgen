@@ -103,7 +103,7 @@ pub fn write_utf8_char(buf : Buffer, value : Char) -> Unit {
 pub fn encode_to_utf8(
   src : String,
 ) -> Bytes{ 
-  let buf = Buffer(size_hint=src.length() * 4)
+  let buf = Buffer(capacity=src.length() * 4)
   for c in src {
     write_utf8_char(buf, c);
   }
@@ -127,10 +127,10 @@ pub fn list_typedefs(
 
 ///|
 pub fn list_of_variants(
-  _a : Array[Bool],
+  _a : FixedArray[Bool],
   _b : Array[Result[Unit, Unit]],
   _c : Array[MyErrno],
-) -> (Array[Bool], Array[Result[Unit, Unit]], Array[MyErrno]) {
+) -> (FixedArray[Bool], Array[Result[Unit, Unit]], Array[MyErrno]) {
   try {
     assert_eq(_a, [true, false])
     assert_eq(_b, [Ok(()), Err(())])

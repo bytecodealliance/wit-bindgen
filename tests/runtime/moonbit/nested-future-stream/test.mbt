@@ -2,7 +2,7 @@
 //@ path = 'gen/interface/test/moonbit-nested-future-stream/nested/stub.mbt'
 
 ///|
-let shared : (@async-core.Future[UInt], @async-core.Promise[UInt]) = @async-core.Future::new()
+let shared : (@async-core.Future[UInt32], @async-core.Promise[UInt32]) = @async-core.Future::new()
 
 ///|
 let never : (@async-core.Future[Unit], @async-core.Promise[Unit]) = @async-core.Future::new()
@@ -110,13 +110,13 @@ pub async fn post_return_lazy(
 ///|
 pub async fn wait_shared(
   _background_group : @async-core.TaskGroup[Unit],
-) -> UInt {
+) -> UInt32 {
   shared.0.get()
 }
 
 ///|
 pub async fn resolve_shared(
-  value : UInt,
+  value : UInt32,
   _background_group : @async-core.TaskGroup[Unit],
 ) -> Unit {
   guard shared.1.complete(value) else { panic() }

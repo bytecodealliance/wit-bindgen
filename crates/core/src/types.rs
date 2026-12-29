@@ -124,7 +124,7 @@ impl Types {
                 }
                 // The correctness of is_structurally_equal relies on the fact
                 // that live_types.iter() is in topological order.
-                if self.is_structurally_equal(resolve, ty, earlier) {
+                if self.is_structurally_equal(resolve, ty, earlier, may_alias_another_type) {
                     self.equal_types.union(ty, earlier);
                     break;
                 }
@@ -291,7 +291,18 @@ impl Types {
         }
     }
 
-    fn is_structurally_equal(&mut self, resolve: &Resolve, a: TypeId, b: TypeId) -> bool {
+    /// `may_alias` is `collect_equal_types`'s `may_alias_another_type`: two
+    /// different types it rules out (e.g. records that are distinct types in
+    /// the generated language) are never equal, even nested in types that may
+    /// alias (`future<a.point>` and `future<b.point>`), unless they're
+    /// already unified (e.g. aliases).
+    fn is_structurally_equal(
+        &mut self,
+        resolve: &Resolve,
+        a: TypeId,
+        b: TypeId,
+        may_alias: &dyn Fn(TypeId) -> bool,
+    ) -> bool {
         let a_def = &resolve.types[a].kind;
         let b_def = &resolve.types[b].kind;
         if self.equal_types.find(a) == self.equal_types.find(b) {
@@ -299,26 +310,33 @@ impl Types {
         }
         match (a_def, b_def) {
             // Peel off typedef layers and continue recursing.
-            (TypeDefKind::Type(a), _) => self.type_id_equal_to_type(resolve, b, a),
-            (_, TypeDefKind::Type(b)) => self.type_id_equal_to_type(resolve, a, b),
+            (TypeDefKind::Type(a), _) => self.type_id_equal_to_type(resolve, b, a, may_alias),
+            (_, TypeDefKind::Type(b)) => self.type_id_equal_to_type(resolve, a, b, may_alias),
 
             (TypeDefKind::Record(ra), TypeDefKind::Record(rb)) => {
-                ra.fields.len() == rb.fields.len()
-                  // Fields are ordered in WIT, so record {a: T, b: U} is different from {b: U, a: T}
-                  && ra.fields.iter().zip(rb.fields.iter()).all(|(fa, fb)| {
-                      fa.name == fb.name && self.types_equal(resolve, &fa.ty, &fb.ty)
-                  })
+                may_alias(a)
+                    && may_alias(b)
+                    && ra.fields.len() == rb.fields.len()
+                    // Fields are ordered in WIT, so record {a: T, b: U} is different from {b: U, a: T}
+                    && ra.fields.iter().zip(rb.fields.iter()).all(|(fa, fb)| {
+                        fa.name == fb.name && self.types_equal(resolve, &fa.ty, &fb.ty, may_alias)
+                    })
             }
             (TypeDefKind::Record(_), _) => false,
             (TypeDefKind::Variant(va), TypeDefKind::Variant(vb)) => {
-                va.cases.len() == vb.cases.len()
+                may_alias(a)
+                    && may_alias(b)
+                    && va.cases.len() == vb.cases.len()
                     && va.cases.iter().zip(vb.cases.iter()).all(|(ca, cb)| {
-                        ca.name == cb.name && self.optional_types_equal(resolve, &ca.ty, &cb.ty)
+                        ca.name == cb.name
+                            && self.optional_types_equal(resolve, &ca.ty, &cb.ty, may_alias)
                     })
             }
             (TypeDefKind::Variant(_), _) => false,
             (TypeDefKind::Enum(ea), TypeDefKind::Enum(eb)) => {
-                ea.cases.len() == eb.cases.len()
+                may_alias(a)
+                    && may_alias(b)
+                    && ea.cases.len() == eb.cases.len()
                     && ea
                         .cases
                         .iter()
@@ -327,7 +345,9 @@ impl Types {
             }
             (TypeDefKind::Enum(_), _) => false,
             (TypeDefKind::Flags(fa), TypeDefKind::Flags(fb)) => {
-                fa.flags.len() == fb.flags.len()
+                may_alias(a)
+                    && may_alias(b)
+                    && fa.flags.len() == fb.flags.len()
                     && fa
                         .flags
                         .iter()
@@ -341,37 +361,42 @@ impl Types {
                         .types
                         .iter()
                         .zip(tb.types.iter())
-                        .all(|(a, b)| self.types_equal(resolve, a, b))
+                        .all(|(a, b)| self.types_equal(resolve, a, b, may_alias))
             }
             (TypeDefKind::Tuple(_), _) => false,
-            (TypeDefKind::List(la), TypeDefKind::List(lb)) => self.types_equal(resolve, la, lb),
+            (TypeDefKind::List(la), TypeDefKind::List(lb)) => {
+                self.types_equal(resolve, la, lb, may_alias)
+            }
             (TypeDefKind::List(_), _) => false,
             (TypeDefKind::FixedLengthList(ta, sa), TypeDefKind::FixedLengthList(tb, sb)) => {
-                sa == sb && self.types_equal(resolve, ta, tb)
+                sa == sb && self.types_equal(resolve, ta, tb, may_alias)
             }
             (TypeDefKind::FixedLengthList(..), _) => false,
-            (TypeDefKind::Option(oa), TypeDefKind::Option(ob)) => self.types_equal(resolve, oa, ob),
+            (TypeDefKind::Option(oa), TypeDefKind::Option(ob)) => {
+                self.types_equal(resolve, oa, ob, may_alias)
+            }
             (TypeDefKind::Option(_), _) => false,
             (TypeDefKind::Result(ra), TypeDefKind::Result(rb)) => {
-                self.optional_types_equal(resolve, &ra.ok, &rb.ok)
-                    && self.optional_types_equal(resolve, &ra.err, &rb.err)
+                self.optional_types_equal(resolve, &ra.ok, &rb.ok, may_alias)
+                    && self.optional_types_equal(resolve, &ra.err, &rb.err, may_alias)
             }
             (TypeDefKind::Result(_), _) => false,
             (TypeDefKind::Map(ak, av), TypeDefKind::Map(bk, bv)) => {
-                self.types_equal(resolve, ak, bk) && self.types_equal(resolve, av, bv)
+                self.types_equal(resolve, ak, bk, may_alias)
+                    && self.types_equal(resolve, av, bv, may_alias)
             }
             (TypeDefKind::Map(..), _) => false,
             (TypeDefKind::Future(a), TypeDefKind::Future(b)) => {
-                self.optional_types_equal(resolve, a, b)
+                self.optional_types_equal(resolve, a, b, may_alias)
             }
             (TypeDefKind::Future(..), _) => false,
             (TypeDefKind::Stream(a), TypeDefKind::Stream(b)) => {
-                self.optional_types_equal(resolve, a, b)
+                self.optional_types_equal(resolve, a, b, may_alias)
             }
             (TypeDefKind::Stream(..), _) => false,
             (TypeDefKind::Handle(a), TypeDefKind::Handle(b)) => match (a, b) {
                 (Handle::Own(a), Handle::Own(b)) | (Handle::Borrow(a), Handle::Borrow(b)) => {
-                    self.is_structurally_equal(resolve, *a, *b)
+                    self.is_structurally_equal(resolve, *a, *b, may_alias)
                 }
                 (Handle::Own(_) | Handle::Borrow(_), _) => false,
             },
@@ -385,11 +410,17 @@ impl Types {
         }
     }
 
-    fn types_equal(&mut self, resolve: &Resolve, a: &Type, b: &Type) -> bool {
+    fn types_equal(
+        &mut self,
+        resolve: &Resolve,
+        a: &Type,
+        b: &Type,
+        may_alias: &dyn Fn(TypeId) -> bool,
+    ) -> bool {
         match (a, b) {
             // Peel off typedef layers and continue recursing.
-            (Type::Id(a), b) => self.type_id_equal_to_type(resolve, *a, b),
-            (a, Type::Id(b)) => self.type_id_equal_to_type(resolve, *b, a),
+            (Type::Id(a), b) => self.type_id_equal_to_type(resolve, *a, b, may_alias),
+            (a, Type::Id(b)) => self.type_id_equal_to_type(resolve, *b, a, may_alias),
 
             // When both a and b are primitives, they're only equal of
             // the primitives are the same.
@@ -413,11 +444,17 @@ impl Types {
         }
     }
 
-    fn type_id_equal_to_type(&mut self, resolve: &Resolve, a: TypeId, b: &Type) -> bool {
+    fn type_id_equal_to_type(
+        &mut self,
+        resolve: &Resolve,
+        a: TypeId,
+        b: &Type,
+        may_alias: &dyn Fn(TypeId) -> bool,
+    ) -> bool {
         let ak = &resolve.types[a].kind;
         match (ak, b) {
-            (TypeDefKind::Type(a), b) => self.types_equal(resolve, a, b),
-            (_, Type::Id(b)) => self.is_structurally_equal(resolve, a, *b),
+            (TypeDefKind::Type(a), b) => self.types_equal(resolve, a, b, may_alias),
+            (_, Type::Id(b)) => self.is_structurally_equal(resolve, a, *b, may_alias),
 
             // Type `a` isn't a typedef, and type `b` is a primitive, so it's no
             // longer possible for them to be equal.
@@ -430,9 +467,10 @@ impl Types {
         resolve: &Resolve,
         a: &Option<Type>,
         b: &Option<Type>,
+        may_alias: &dyn Fn(TypeId) -> bool,
     ) -> bool {
         match (a, b) {
-            (Some(a), Some(b)) => self.types_equal(resolve, a, b),
+            (Some(a), Some(b)) => self.types_equal(resolve, a, b, may_alias),
             (Some(_), None) | (None, Some(_)) => false,
             (None, None) => true,
         }

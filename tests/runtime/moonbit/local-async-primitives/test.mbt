@@ -14,7 +14,7 @@ pub extend ExpectedPromiseFailure with Debug::{to_repr}
 
 ///|
 priv struct LocalOnlyValue {
-  marker : Int
+  marker : Int32
 }
 
 ///|
@@ -115,7 +115,7 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
 
   let cleaned = Ref(0)
   let (discarded_future, discarded_promise) = @async-core.Future::new_with_cleanup(fn(
-      value : Int,
+      value : Int32,
     ) {
       cleaned.val = value
     },
@@ -126,15 +126,15 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
   guard cleaned.val == 42 else { return false }
 
   let (dropped_future, dropped_promise) : (
-    @async-core.Future[Int],
-    @async-core.Promise[Int],
+    @async-core.Future[Int32],
+    @async-core.Promise[Int32],
   ) = @async-core.Future::new()
   dropped_future.drop()
   guard !dropped_promise.complete(43) else { return false }
 
   let (failed_future, failed_promise) : (
-    @async-core.Future[Int],
-    @async-core.Promise[Int],
+    @async-core.Future[Int32],
+    @async-core.Promise[Int32],
   ) = @async-core.Future::new()
   guard failed_promise.fail(ExpectedPromiseFailure) else { return false }
   let observed_failure = try failed_future.get() catch {
@@ -146,8 +146,8 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
   guard observed_failure else { return false }
 
   let (closed_future, closed_promise) : (
-    @async-core.Future[Int],
-    @async-core.Promise[Int],
+    @async-core.Future[Int32],
+    @async-core.Promise[Int32],
   ) = @async-core.Future::new()
   guard closed_promise.close() else { return false }
   let observed_close = try closed_future.get() catch {
@@ -161,7 +161,7 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
   let (pending_future, pending_promise) = @async-core.Future::new()
   let (pending_started, pending_started_promise) = @async-core.Future::new()
   let pending_waiter = background_group.spawn(
-    async fn() -> Int {
+    async fn() -> Int32 {
       guard pending_started_promise.complete(()) else { panic() }
       pending_future.get()
     },
@@ -174,7 +174,7 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
   let (cancelled_future, cancelled_promise) = @async-core.Future::new()
   let (cancel_started, cancel_started_promise) = @async-core.Future::new()
   let cancelled_waiter = background_group.spawn(
-    async fn() -> Int {
+    async fn() -> Int32 {
       guard cancel_started_promise.complete(()) else { panic() }
       cancelled_future.get()
     },
@@ -211,14 +211,14 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
 
   let completion_cleanup = Ref(0)
   let (completed_while_reading, completed_while_reading_promise) = @async-core.Future::new_with_cleanup(fn(
-      value : Int,
+      value : Int32,
     ) {
       completion_cleanup.val = value
     },
   )
   let (completed_read_started, completed_read_started_promise) = @async-core.Future::new()
   let completed_reader = background_group.spawn(
-    async fn() -> Int {
+    async fn() -> Int32 {
       guard completed_read_started_promise.complete(()) else { panic() }
       completed_while_reading.get()
     },
@@ -233,7 +233,7 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
   let (racing_future, racing_promise) = @async-core.Future::new()
   let (race_started, race_started_promise) = @async-core.Future::new()
   let racing_waiter = background_group.spawn(
-    async fn() -> Int {
+    async fn() -> Int32 {
       guard race_started_promise.complete(()) else { panic() }
       racing_future.get()
     },
@@ -355,7 +355,7 @@ pub async fn exercise(background_group : @async-core.TaskGroup[Unit]) -> Bool {
   // Cancelling the group drains its children before running nocancel defers.
   let group_started = @async-core.Semaphore(1, initial_value=0)
   let group_blocked = @async-core.Semaphore(1, initial_value=0)
-  let group_cleanup : Array[Int] = []
+  let group_cleanup : Array[Int32] = []
   let cancelled_group = background_group.spawn(async fn() -> Unit {
     @async-core.with_task_group(group => {
       group.add_defer(() => group_cleanup.push(2))

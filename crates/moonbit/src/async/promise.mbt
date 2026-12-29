@@ -35,8 +35,8 @@ priv struct PromiseCell[X] {
 ///
 /// This is a MoonBit coordination value, not a component-model future writable
 /// endpoint. Conversion to a component future remains generated at an FFI site.
-pub struct Promise[X] {
-  priv cell : Ref[PromiseCell[X]]
+struct Promise[X] {
+  cell : Ref[PromiseCell[X]]
 }
 
 ///|

@@ -1486,7 +1486,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "wit-bindgen"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "bitflags",
  "futures",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-c"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-cli"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1528,12 +1528,13 @@ dependencies = [
  "wit-bindgen-moonbit",
  "wit-bindgen-rust",
  "wit-bindgen-test",
+ "wit-bindgen-zig",
  "wit-component",
 ]
 
 [[package]]
 name = "wit-bindgen-core"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1547,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-cpp"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1564,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-csharp"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1579,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-d"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1593,7 +1594,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-go"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1603,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-importlib"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1613,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-markdown"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1624,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-moonbit"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1634,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-rust"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1655,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-rust-macro"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "macro-string",
@@ -1669,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-test"
-version = "0.64.0"
+version = "0.64.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1692,6 +1693,16 @@ dependencies = [
  "wit-bindgen-csharp",
  "wit-component",
  "wit-parser",
+]
+
+[[package]]
+name = "wit-bindgen-zig"
+version = "0.64.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "indexmap",
+ "wit-bindgen-core",
 ]
 
 [[package]]

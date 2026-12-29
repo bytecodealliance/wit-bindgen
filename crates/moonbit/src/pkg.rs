@@ -35,7 +35,15 @@ pub(crate) struct PkgResolver {
 impl PkgResolver {
     pub(crate) fn qualify_package(&mut self, this: &str, name: &str) -> String {
         if name != this {
-            let imports = self.package_import.entry(this.to_string()).or_default();
+            let imports = self
+                .package_import
+                .entry(this.to_string())
+                .or_insert_with(|| {
+                    // Black-box tests implicitly import the package under its own name.
+                    let mut imports = Imports::default();
+                    imports.ns.tmp(this.rsplit('.').next().unwrap());
+                    imports
+                });
             if let Some(alias) = imports.packages.get(name) {
                 format!("@{alias}.")
             } else {
@@ -182,8 +190,10 @@ impl PkgResolver {
         match ty {
             Type::Bool => "Bool".into(),
             Type::U8 => "Byte".into(),
-            Type::S32 | Type::S8 | Type::S16 => "Int".into(),
-            Type::U16 | Type::U32 => "UInt".into(),
+            Type::S8 | Type::S32 => "Int32".into(),
+            Type::S16 => "Int16".into(),
+            Type::U16 => "UInt16".into(),
+            Type::U32 => "UInt32".into(),
             Type::Char => "Char".into(),
             Type::U64 => "UInt64".into(),
             Type::S64 => "Int64".into(),
@@ -195,18 +205,34 @@ impl PkgResolver {
                 let ty = self.resolve.types[dealias(&self.resolve, *id)].clone();
                 match ty.kind {
                     TypeDefKind::Type(ty) => self.type_name(this, &ty),
-                    TypeDefKind::List(ty) => match ty {
-                        Type::U8
-                        | Type::U32
-                        | Type::U64
-                        | Type::S32
-                        | Type::S64
-                        | Type::F32
-                        | Type::F64 => {
+                    TypeDefKind::List(ty) => {
+                        let element = match &ty {
+                            Type::Id(id) => {
+                                match &self.resolve.types[dealias(&self.resolve, *id)].kind {
+                                    TypeDefKind::Type(element) => element,
+                                    _ => &ty,
+                                }
+                            }
+                            element => element,
+                        };
+                        if matches!(
+                            element,
+                            Type::Bool
+                                | Type::U8
+                                | Type::U16
+                                | Type::U32
+                                | Type::U64
+                                | Type::S16
+                                | Type::S32
+                                | Type::S64
+                                | Type::F32
+                                | Type::F64
+                        ) {
                             format!("FixedArray[{}]", self.type_name(this, &ty))
+                        } else {
+                            format!("Array[{}]", self.type_name(this, &ty))
                         }
-                        _ => format!("Array[{}]", self.type_name(this, &ty)),
-                    },
+                    }
                     TypeDefKind::FixedLengthList(ty, _size) => {
                         format!("FixedArray[{}]", self.type_name(this, &ty))
                     }
@@ -423,6 +449,10 @@ mod tests {
             packages.package_import["world.http-proxy"].packages[&interface],
             "leaf-interface"
         );
+        assert_eq!(
+            packages.qualify_package("gen.world.http-proxy", "world.http-proxy"),
+            "@http-proxy0."
+        );
     }
 }
 
@@ -464,10 +494,10 @@ impl ToMoonBitTypeIdent for str {
     fn to_moonbit_type_ident(&self) -> String {
         // Escape MoonBit builtin types
         match self.to_upper_camel_case().as_str() {
-            type_name @ ("Bool" | "Byte" | "Int16" | "UInt16" | "Int" | "Int64" | "UInt"
-            | "UInt64" | "Float" | "Double" | "Error" | "Bytes" | "ReadonlyArray"
-            | "Array" | "FixedArray" | "Map" | "String" | "StringBuilder"
-            | "Option" | "Result" | "Char" | "Json") => {
+            type_name @ ("Bool" | "Byte" | "Int16" | "UInt16" | "Int" | "Int32" | "Int64"
+            | "UInt" | "UInt32" | "UInt64" | "Float" | "Double" | "Error"
+            | "Bytes" | "ReadonlyArray" | "Array" | "FixedArray" | "Map"
+            | "String" | "StringBuilder" | "Option" | "Result" | "Char" | "Json") => {
                 format!("{type_name}_")
             }
             type_name => type_name.to_owned(),

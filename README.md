@@ -31,7 +31,7 @@ between bindings definitions.
 
 The `wit-bindgen` repository is currently focused on **guest** programs which
 are those compiled to WebAssembly. Languages developed in this repository are
-Rust, C, C++, C#, and Go. For other languages see the [documentation
+Rust, C, C++, C#, Go, D, and Zig. For other languages see the [documentation
 below](#guest-other-languages).
 
 Executing a component in a host is not
@@ -391,17 +391,24 @@ This relies on wasi-SDK for guest compilation.
 
 ### Guest: MoonBit
 
-MoonBit can be compiled to WebAssembly using [its toolchain](https://moonbitlang.com/download):
+Generate the bindings for the WIT package in `wit/`:
 
 ```sh
-moon build --target wasm # --debug to keep symbols
+wit-bindgen moonbit wit
 ```
 
-The generated core wasm will be found under `target/wasm/release/build/gen/gen.wasm` by default. Then you can use `wasm-tools` to componentize the module:
+In each export package, `top.mbt` contains the generated types and `declare`
+signatures, and `ffi.mbt` contains the ABI wrappers. Implement the declared
+functions in a separate `.mbt` file in the same package. For example, a WIT
+`u32` parameter maps to `UInt32`, and an `s32` parameter maps to `Int32`.
 
-```
-wasm-tools component embed wit target/wasm/release/build/gen/gen.wasm -o target/gen.wasm
-wasm-tools component new target/gen.wasm -o target/gen.component.wasm
+Compile with the [MoonBit toolchain](https://moonbitlang.com/download)
+and package the core Wasm module using `wasm-tools`:
+
+```sh
+moon build --release
+wasm-tools component embed wit _build/wasm/release/build/gen/gen.wasm --encoding utf16 -o _build/gen.wasm
+wasm-tools component new _build/gen.wasm -o _build/gen.component.wasm
 ```
 
 You may use `--gen-dir` to specify which package should be responsible for the exportation. The default is `gen` as mentioned above.
@@ -411,7 +418,13 @@ Generated projects use `moon.mod` and `moon.pkg`, with WebAssembly export names
 specified by `#export_name` annotations in the export package.
 
 When using `wit-bindgen moonbit`, you may use `--derive-debug` or `--derive-eq` to generate `#derive(Debug)` or `#derive(Eq)` annotations for types without future or stream fields.
-You may also use `--derive-error`, which will make types containing `Error` as error types in MoonBit.
+With `--derive-error`, a WIT variant such as `computation-error` becomes a MoonBit
+`suberror`. A WIT `result<u32, computation-error>` still maps to
+`Result[UInt32, ComputationError]`. Call `.unwrap_or_error()` to raise the
+error in MoonBit.
+
+Use `--ignore-stub` to preserve existing export interface and world package
+manifests and `moon.mod` when regenerating bindings.
 
 #### MoonBit ABI compatibility
 
@@ -426,10 +439,62 @@ MoonBit toolchain ABI layout. If old generated bindings or an older MoonBit
 toolchain are mixed with new bindings, components may still compile but fail at
 runtime with corrupted strings/bytes or traps.
 
-You will find the files to be modified with the name `**/stub.mbt`.
-To avoid touching the files during regeneration (including `moon.pkg` or `moon.mod`) you may use `--ignore-stub`.
-
 /!\ MoonBit is still evolving, so please check out the [Weekly Updates](https://www.moonbitlang.com/weekly-updates/) for any breaking changes or deprecations.
+
+### Guest: Zig
+
+See the [`wit-bindgen-zig` README.md](crates/zig/README.md) for complete documentation on type mappings, memory and resource lifetimes, and `build.zig` integration.
+
+Generate the Zig bindings for `wit/host.wit` using the [`wit-bindgen` CLI][cli-install]:
+
+```sh
+wit-bindgen zig ./wit --out-dir src/bindings
+# Generating "src/bindings/wit.zig"
+# Generating "src/bindings/wit/abi.zig"
+# Generating "src/bindings/wit/exports.zig"
+# Generating "src/bindings/wit/root.zig"
+```
+
+Implement the guest component by importing the generated `wit` module and registering your export functions in a `comptime` block:
+
+```zig
+// src/guest.zig
+const wit = @import("wit");
+
+comptime {
+    wit.exports.run(run);
+}
+
+fn run() void {
+    wit.root.print("Hello, world!");
+}
+```
+
+Compile the guest as a WebAssembly reactor module with `zig` (0.16.0 or newer), embed the WIT metadata, and produce a component with [`wasm-tools`]:
+
+```sh
+zig build-exe \
+  -target wasm32-wasi \
+  -O ReleaseSmall \
+  -fno-entry \
+  -rdynamic \
+  -mexec-model=reactor \
+  --dep wit \
+  -Mroot=src/guest.zig \
+  -Mwit=src/bindings/wit.zig \
+  -femit-bin=my-core.wasm
+
+wasm-tools component embed ./wit my-core.wasm -o my-embedded.wasm
+wasm-tools component new my-embedded.wasm \
+  --adapt wasi_snapshot_preview1.reactor.wasm \
+  -o my-component.wasm
+```
+
+You can then inspect the resulting component's WIT interface with:
+
+```sh
+wasm-tools component wit ./my-component.wasm
+```
 
 ### Guest: Other Languages
 

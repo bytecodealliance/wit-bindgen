@@ -8,7 +8,7 @@
 //@   "my/test/interface/my/test/test-interface" @test-interface,
 //@ }
 //@
-//@ warnings = "-44"
+//@ warnings = "-invalid_inline_wasm"
 //@
 //@ supported_targets = "wasm"
 //@ '''
@@ -36,7 +36,7 @@ async fn read_one_leaf(
 }
 
 ///|
-async fn wait_for_leaf_drop_count(expected : UInt) -> Unit {
+async fn wait_for_leaf_drop_count(expected : UInt32) -> Unit {
   for _ in 0..<32 {
     if @leaf-interface.leaf_drop_count() == expected {
       return

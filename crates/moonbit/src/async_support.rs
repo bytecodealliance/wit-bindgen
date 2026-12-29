@@ -898,7 +898,7 @@ impl<'a> InterfaceGenerator<'a> {
         let cleanup_list = if task_return_needs_cleanup {
             self.ffi_imports.insert(ffi::FREE);
             "
-            let cleanup_list : Array[Int] = []
+            let cleanup_list : Array[Int32] = []
             "
         } else {
             ""
@@ -956,7 +956,7 @@ impl<'a> InterfaceGenerator<'a> {
             r#"
             ///|
             #doc(hidden)
-            pub fn {export_func_name}(event_raw : Int, waitable : Int, code : Int) -> Int {{
+            pub fn {export_func_name}(event_raw : Int32, waitable : Int32, code : Int32) -> Int32 {{
                 {ffi}cb(event_raw, waitable, code)
             }}
             "#
@@ -972,7 +972,7 @@ impl<'a> InterfaceGenerator<'a> {
             ///|
             #export_name({callback_export_name:?})
             #doc(hidden)
-            pub fn {export_func_name}(event_raw : Int, waitable : Int, code : Int) -> Int {{
+            pub fn {export_func_name}(event_raw : Int32, waitable : Int32, code : Int32) -> Int32 {{
                 {package}{export_func_name}(event_raw, waitable, code)
             }}
             "#,
@@ -1030,7 +1030,7 @@ impl<'a> InterfaceGenerator<'a> {
                     self.ffi_imports.insert(ffi::FREE);
                     body.push_str(&format!(
                         r#"
-                        let {lower_ptr} : Int = mbt_ffi_malloc({})
+                        let {lower_ptr} : Int32 = mbt_ffi_malloc({})
                         defer mbt_ffi_free({lower_ptr})
                         "#,
                         elem_info.size.size_wasm32(),
@@ -1237,7 +1237,7 @@ impl<'a> InterfaceGenerator<'a> {
         let symbol_name = &site.symbol_name;
         let payload_len_arg = match site.kind {
             PayloadFor::Future => "",
-            PayloadFor::Stream => ", length : Int",
+            PayloadFor::Stream => ", length : Int32",
         };
         let new_module = &site.intrinsics.new.module;
         let new_field = &site.intrinsics.new.field;
@@ -1390,7 +1390,7 @@ impl<'a> InterfaceGenerator<'a> {
                 format!(
                     r#"
             ///|
-            fn wasm{symbol_name}Lift(ptr : Int) -> {result} {{
+            fn wasm{symbol_name}Lift(ptr : Int32) -> {result} {{
                 {lift}
                 {lift_result}
             }}
@@ -1404,7 +1404,7 @@ impl<'a> InterfaceGenerator<'a> {
                 format!(
                     r#"
             ///|
-            fn wasm{symbol_name}Lower(value : {result}, ptr : Int) -> Unit {{
+            fn wasm{symbol_name}Lower(value : {result}, ptr : Int32) -> Unit {{
                 {lower}
             }}
             "#
@@ -1417,8 +1417,8 @@ impl<'a> InterfaceGenerator<'a> {
                     r#"
                     ///|
                     fn wasm{symbol_name}ListLift(
-                        ptr : Int,
-                        length : Int,
+                        ptr : Int32,
+                        length : Int32,
                     ) -> FixedArray[{result}] {{
                         {lift_list}
                     }}
@@ -1433,9 +1433,9 @@ impl<'a> InterfaceGenerator<'a> {
                 format!(
                     r#"
                     ///|
-                    fn wasmImport{symbol_name}Read(handle : Int, buffer_ptr : Int{payload_len_arg}) -> Int = "{read_module}" "{read_field}"
+                    fn wasmImport{symbol_name}Read(handle : Int32, buffer_ptr : Int32{payload_len_arg}) -> Int32 = "{read_module}" "{read_field}"
                     ///|
-                    fn wasmImport{symbol_name}CancelRead(handle : Int) -> Int = "{cancel_read_module}" "{cancel_read_field}"
+                    fn wasmImport{symbol_name}CancelRead(handle : Int32) -> Int32 = "{cancel_read_module}" "{cancel_read_field}"
                     "#
                 )
             })
@@ -1446,7 +1446,7 @@ impl<'a> InterfaceGenerator<'a> {
                 format!(
                     r#"
                     ///|
-                    fn wasmImport{symbol_name}DropReadable(handle : Int) = "{drop_readable_module}" "{drop_readable_field}"
+                    fn wasmImport{symbol_name}DropReadable(handle : Int32) = "{drop_readable_module}" "{drop_readable_field}"
                     "#
                 )
             })
@@ -1457,7 +1457,7 @@ impl<'a> InterfaceGenerator<'a> {
             format!(
                 r#"
                     ///|
-                    fn wasmImport{symbol_name}CancelWrite(handle : Int) -> Int = "{cancel_write_module}" "{cancel_write_field}"
+                    fn wasmImport{symbol_name}CancelWrite(handle : Int32) -> Int32 = "{cancel_write_module}" "{cancel_write_field}"
                     "#,
             )
         })
@@ -1470,10 +1470,10 @@ impl<'a> InterfaceGenerator<'a> {
                     ///|
                     fn wasmImport{symbol_name}New() -> UInt64 = "{new_module}" "{new_field}"
                     ///|
-                    fn wasmImport{symbol_name}Write(handle : Int, buffer_ptr : Int{payload_len_arg}) -> Int = "{write_module}" "{write_field}"
+                    fn wasmImport{symbol_name}Write(handle : Int32, buffer_ptr : Int32{payload_len_arg}) -> Int32 = "{write_module}" "{write_field}"
                     {cancel_write_intrinsic}
                     ///|
-                    fn wasmImport{symbol_name}DropWritable(handle : Int) = "{drop_writable_module}" "{drop_writable_field}"
+                    fn wasmImport{symbol_name}DropWritable(handle : Int32) = "{drop_writable_module}" "{drop_writable_field}"
                     "#
                 )
             })
@@ -1486,9 +1486,9 @@ impl<'a> InterfaceGenerator<'a> {
                     r#"
                     ///|
                     fn wasm{symbol_name}Commit(
-                        ptr : Int,
-                        start : Int,
-                        length : Int,
+                        ptr : Int32,
+                        start : Int32,
+                        length : Int32,
                     ) -> Unit {{
                         {commit}
                     }}
@@ -1518,7 +1518,7 @@ impl<'a> InterfaceGenerator<'a> {
                         format!(
                             r#"
 ///|
-fn wasm{symbol_name}FutureRejectPrepared(handle : Int) -> Bool {{
+fn wasm{symbol_name}FutureRejectPrepared(handle : Int32) -> Bool {{
     guard wasm{symbol_name}FutureProducers.get(handle) is Some(producer) else {{
         return false
     }}
@@ -1566,11 +1566,11 @@ fn wasm{symbol_name}FutureRejectPrepared(handle : Int) -> Bool {{
                             r#"
 ///|
 priv struct Wasm{symbol_name}FutureSource {{
-    handle : Int
+    handle : Int32
     mut closed : Bool
     mut reading : Bool
-    mut read_task : Int
-    mut read_buffer : Int
+    mut read_task : Int32
+    mut read_buffer : Int32
     mut read_discarding : Bool
     mut read_cleanup_done : Bool
     read_cleanup : {ffi}CondVar
@@ -1719,7 +1719,7 @@ async fn Wasm{symbol_name}FutureSource::read(
 }}
 
 ///|
-fn wasm{symbol_name}FutureLift(handle : Int) -> {ffi}Future[{result}] {{
+fn wasm{symbol_name}FutureLift(handle : Int32) -> {ffi}Future[{result}] {{
     let source = Wasm{symbol_name}FutureSource::{{
         handle,
         closed: false,
@@ -1746,7 +1746,7 @@ fn wasm{symbol_name}FutureLift(handle : Int) -> {ffi}Future[{result}] {{
                         format!(
                             r#"
 ///|
-fn wasm{symbol_name}FutureLowerCommitted(future : {ffi}Future[{result}]) -> Int {{
+fn wasm{symbol_name}FutureLowerCommitted(future : {ffi}Future[{result}]) -> Int32 {{
     let reader = wasm{symbol_name}FutureLower(future)
     wasm{symbol_name}FutureCommit(reader)
     reader
@@ -1761,16 +1761,16 @@ fn wasm{symbol_name}FutureLowerCommitted(future : {ffi}Future[{result}]) -> Int 
 ///|
 priv struct Wasm{symbol_name}FutureProducer {{
     future : {ffi}Future[{result}]
-    writer : Int
+    writer : Int32
 }}
 
 ///|
-let wasm{symbol_name}FutureProducers : Map[Int, Wasm{symbol_name}FutureProducer] = Map([])
+let wasm{symbol_name}FutureProducers : Map[Int32, Wasm{symbol_name}FutureProducer] = Map([])
 
 {reject_prepared_func}
 
 ///|
-fn wasm{symbol_name}FutureCommit(handle : Int) -> Unit {{
+fn wasm{symbol_name}FutureCommit(handle : Int32) -> Unit {{
     guard wasm{symbol_name}FutureProducers.get(handle) is Some(producer) else {{
         return
     }}
@@ -1808,7 +1808,7 @@ fn wasm{symbol_name}FutureCommit(handle : Int) -> Unit {{
 }}
 
 ///|
-fn wasm{symbol_name}FutureLower(future : {ffi}Future[{result}]) -> Int {{
+fn wasm{symbol_name}FutureLower(future : {ffi}Future[{result}]) -> Int32 {{
     if !{ffi}has_component_task_scope() {{
         abort("component future producer requires an async task scope")
     }}
@@ -1845,7 +1845,7 @@ fn wasm{symbol_name}FutureLower(future : {ffi}Future[{result}]) -> Int {{
                         format!(
                             r#"
 ///|
-fn wasm{symbol_name}StreamRejectPrepared(handle : Int) -> Bool {{
+fn wasm{symbol_name}StreamRejectPrepared(handle : Int32) -> Bool {{
     guard wasm{symbol_name}StreamProducers.get(handle) is Some(prepared) else {{
         return false
     }}
@@ -1880,11 +1880,11 @@ fn wasm{symbol_name}StreamRejectPrepared(handle : Int) -> Bool {{
                             r#"
 ///|
 priv struct Wasm{symbol_name}StreamSource {{
-    handle : Int
+    handle : Int32
     mut closed : Bool
     mut reading : Bool
-    mut read_task : Int
-    mut read_buffer : Int
+    mut read_task : Int32
+    mut read_buffer : Int32
     mut read_discarding : Bool
     mut read_cleanup_done : Bool
     read_cleanup : {ffi}CondVar
@@ -1978,7 +1978,7 @@ fn Wasm{symbol_name}StreamSource::close_sync(
 ///|
 async fn Wasm{symbol_name}StreamSource::read(
     self : Wasm{symbol_name}StreamSource,
-    count : Int,
+    count : Int32,
 ) -> FixedArray[{result}]? {{
     if self.closed {{
         return None
@@ -2059,7 +2059,7 @@ async fn Wasm{symbol_name}StreamSource::read(
 }}
 
 ///|
-fn wasm{symbol_name}StreamLift(handle : Int) -> {ffi}Stream[{result}] {{
+fn wasm{symbol_name}StreamLift(handle : Int32) -> {ffi}Stream[{result}] {{
     let source = Wasm{symbol_name}StreamSource::{{
         handle,
         closed: false,
@@ -2086,7 +2086,7 @@ fn wasm{symbol_name}StreamLift(handle : Int) -> {ffi}Stream[{result}] {{
                         format!(
                             r#"
 ///|
-fn wasm{symbol_name}StreamLowerCommitted(stream : {ffi}Stream[{result}]) -> Int {{
+fn wasm{symbol_name}StreamLowerCommitted(stream : {ffi}Stream[{result}]) -> Int32 {{
     let reader = wasm{symbol_name}StreamLower(stream)
     wasm{symbol_name}StreamCommit(reader)
     reader
@@ -2101,16 +2101,16 @@ fn wasm{symbol_name}StreamLowerCommitted(stream : {ffi}Stream[{result}]) -> Int 
 ///|
 priv struct Wasm{symbol_name}StreamProducer {{
     stream : {ffi}Stream[{result}]
-    writer : Int
+    writer : Int32
 }}
 
 ///|
-let wasm{symbol_name}StreamProducers : Map[Int, Wasm{symbol_name}StreamProducer] = Map([])
+let wasm{symbol_name}StreamProducers : Map[Int32, Wasm{symbol_name}StreamProducer] = Map([])
 
 {reject_prepared_func}
 
 ///|
-fn wasm{symbol_name}StreamCommit(handle : Int) -> Unit {{
+fn wasm{symbol_name}StreamCommit(handle : Int32) -> Unit {{
     guard wasm{symbol_name}StreamProducers.get(handle) is Some(prepared) else {{
         return
     }}
@@ -2158,7 +2158,7 @@ fn wasm{symbol_name}StreamCommit(handle : Int) -> Unit {{
                     let value : {result} = data[i]
                     wasm{symbol_name}Lower(value, ptr + i * {elem_size})
                 }}
-                let settle_staging = fn(transferred : Int) -> Unit {{
+                let settle_staging = fn(transferred : Int32) -> Unit {{
                     wasm{symbol_name}Commit(ptr, 0, transferred)
                     if transferred < data_len {{
                         wasm{symbol_name}Reject(
@@ -2259,7 +2259,7 @@ fn wasm{symbol_name}StreamCommit(handle : Int) -> Unit {{
 }}
 
 ///|
-fn wasm{symbol_name}StreamLower(stream : {ffi}Stream[{result}]) -> Int {{
+fn wasm{symbol_name}StreamLower(stream : {ffi}Stream[{result}]) -> Int32 {{
     if !{ffi}has_component_task_scope() {{
         abort("component stream producer requires an async task scope")
     }}
@@ -2288,7 +2288,7 @@ fn wasm{symbol_name}StreamLower(stream : {ffi}Stream[{result}]) -> Int {{
 {lower_intrinsics}
 
 ///|
-fn wasm{symbol_name}Malloc(length : Int) -> Int {{
+fn wasm{symbol_name}Malloc(length : Int32) -> Int32 {{
     {malloc}
     ptr
 }}
@@ -2297,9 +2297,9 @@ fn wasm{symbol_name}Malloc(length : Int) -> Int {{
 
 ///|
 fn wasm{symbol_name}Reject(
-    ptr : Int,
-    start : Int,
-    length : Int,
+    ptr : Int32,
+    start : Int32,
+    length : Int32,
 ) -> Unit {{
     {reject}
 }}

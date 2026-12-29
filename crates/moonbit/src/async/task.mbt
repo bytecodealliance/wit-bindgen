@@ -15,9 +15,9 @@
 ///|
 /// `Task[X]` represents a running task with result type `X`,
 /// it can be used to wait and retrieve the result value of the task.
-pub struct Task[X] {
-  priv value : Ref[X?]
-  priv coro : Coroutine
+struct Task[X] {
+  value : Ref[X?]
+  coro : Coroutine
 }
 
 ///|

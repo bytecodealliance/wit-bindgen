@@ -107,20 +107,20 @@ fn Promise::complete(self : Promise[T], value : T) -> Bool
 fn Promise::fail(self : Promise[T], error : Error) -> Bool
 fn Promise::close(self : Promise[T]) -> Bool
 
-fn Stream::new(capacity? : Int = 0) -> (Stream[T], Sink[T])
+fn Stream::new(capacity? : Int32 = 0) -> (Stream[T], Sink[T])
 fn Stream::new_with_cleanup(
   cleanup : (T) -> Unit,
-  capacity? : Int = 0,
+  capacity? : Int32 = 0,
 ) -> (Stream[T], Sink[T])
 fn Stream::produce(
   producer : async (Sink[T]) -> Unit,
   cleanup? : (T) -> Unit,
   on_unstarted_drop? : () -> Unit,
 ) -> Stream[T]
-async fn Stream::read(self : Stream[T], max : Int) -> FixedArray[T]?
+async fn Stream::read(self : Stream[T], max : Int32) -> FixedArray[T]?
 async fn Stream::drop(self : Stream[T]) -> Unit
 
-async fn Sink::write(self : Sink[T], values : ArrayView[T]) -> Int
+async fn Sink::write(self : Sink[T], values : ArrayView[T]) -> Int32
 async fn Sink::write_all(self : Sink[T], values : ArrayView[T]) -> Bool
 fn Sink::is_open(self : Sink[T]) -> Bool
 async fn Sink::close(self : Sink[T]) -> Unit

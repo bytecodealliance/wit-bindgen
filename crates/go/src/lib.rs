@@ -257,8 +257,9 @@ struct Go {
     interface_names: HashMap<InterfaceId, WorldKey>,
     interfaces: BTreeMap<String, InterfaceData>,
     export_interfaces: BTreeMap<String, InterfaceData>,
-    // Add String to the types to allow for implements of the same type in different interfaces to be generated.
-    types: HashSet<(String, TypeId)>,
+    // (package_name, type_name) tuple to allow for implements of the same type
+    // in different interfaces to be generated.
+    types: HashSet<(String, String)>,
     resources: HashMap<TypeId, Direction>,
     futures_and_streams: HashMap<(TypeId, bool), Option<WorldKey>>,
     // Tracks which `future`/`stream` declarations have already been generated.
@@ -770,14 +771,6 @@ func Lift{upper_kind}{camel}(handle int32) *witTypes.{upper_kind}Reader[{payload
 }
 
 impl WorldGenerator for Go {
-    // FIXME(#1527): this caused failures in CI at
-    // https://github.com/bytecodealliance/wit-bindgen/actions/runs/21880247244/job/63160400774?pr=1526
-    // and should be fixed at some point by deleting this method and getting
-    // tests passing again.
-    fn uses_nominal_type_ids(&self) -> bool {
-        false
-    }
-
     fn preprocess(&mut self, resolve: &Resolve, world: WorldId) -> Result<()> {
         self.world_id = Some(world);
         self.sizes.fill(resolve, world)?;
@@ -801,7 +794,7 @@ impl WorldGenerator for Go {
                 if generator
                     .generator
                     .types
-                    .insert((go_package_name.clone(), *ty))
+                    .insert((go_package_name.clone(), name.into()))
                 {
                     generator.define_type(name, *ty);
                 }
@@ -857,7 +850,7 @@ impl WorldGenerator for Go {
             if generator
                 .generator
                 .types
-                .insert((go_package_name.clone(), *ty))
+                .insert((go_package_name.clone(), type_name.into()))
                 || exported
             {
                 generator.define_type(type_name, *ty);
@@ -907,7 +900,11 @@ impl WorldGenerator for Go {
         let package = self.go_package_name(resolve, None);
         let mut generator = InterfaceGenerator::new(self, resolve, None, true);
         for (name, ty) in types {
-            if generator.generator.types.insert((package.clone(), *ty)) {
+            if generator
+                .generator
+                .types
+                .insert((package.clone(), (*name).into()))
+            {
                 generator.define_type(name, *ty);
             }
         }
@@ -1638,8 +1635,7 @@ func wasm_export_{name}({params}) {results} {{
                 if !self
                     .generated_futures_and_streams
                     .insert(FutureStreamDedup {
-                        in_import,
-                        is_exported: exported,
+                        export: !in_import && exported,
                         pkg_name: name.clone(),
                         mangled_name: format!("{kind}_{snake}"),
                     })
@@ -3524,8 +3520,7 @@ fn maybe_gofmt<'a>(format: Format, code: &'a [u8]) -> Cow<'a, [u8]> {
 
 #[derive(Eq, PartialEq, Hash)]
 struct FutureStreamDedup {
-    in_import: bool,
-    is_exported: bool,
+    export: bool,
     pkg_name: String,
     mangled_name: String,
 }

@@ -27,6 +27,6 @@ pub fn option_roundtrip(a : String?) -> String? {
 }
 
 ///|
-pub fn double_option_roundtrip(a : UInt??) -> UInt?? {
+pub fn double_option_roundtrip(a : UInt32??) -> UInt32?? {
   a
 }

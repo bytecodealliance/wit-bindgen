@@ -9,13 +9,13 @@ extern void *__wasilibc_task_context_get(void);
 __attribute__((weak))
 extern void __wasilibc_task_context_set(void*);
 
-void *wit_bindgen_0_64_0_get_task_context(void) {
+void *wit_bindgen_0_64_1_get_task_context(void) {
   if (__wasilibc_task_context_get)
     return __wasilibc_task_context_get();
   return task_context;
 }
 
-void wit_bindgen_0_64_0_set_task_context(void *ptr) {
+void wit_bindgen_0_64_1_set_task_context(void *ptr) {
   if (__wasilibc_task_context_set) {
     __wasilibc_task_context_set(ptr);
     return;

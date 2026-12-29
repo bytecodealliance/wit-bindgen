@@ -28,8 +28,8 @@ priv enum State {
 }
 
 ///|
-struct Coroutine {
-  coro_id : Int
+priv struct Coroutine {
+  coro_id : Int32
   lane : TaskLane
   mut state : State
   mut shielded : Bool
@@ -178,7 +178,7 @@ async fn Coroutine::wait(target : Coroutine) -> SuspendResult {
     Fail(err) => raise err
     Running | Suspend(_) => ()
   }
-  target.downstream.add(coro)
+  target.downstream.insert(coro)
   defer target.downstream.remove(coro)
   suspend()
   target.unwrap()
