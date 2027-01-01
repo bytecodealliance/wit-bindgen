@@ -1693,11 +1693,10 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             Instruction::I32FromU16 => results.push(format!("({}).to_int()", operands[0])),
             Instruction::U8FromI32 => results.push(format!("({}).to_byte()", operands[0])),
 
-            Instruction::I32FromS8 => {
+            Instruction::I32FromS8 | Instruction::S8FromI32 => {
                 self.use_ffi(ffi::EXTEND8);
                 results.push(format!("mbt_ffi_extend8({})", operands[0]))
             }
-            Instruction::S8FromI32 => results.push(format!("({} - 0x100)", operands[0])),
             Instruction::S16FromI32 => results.push(format!("Int16::from_int({})", operands[0])),
             Instruction::I32FromS16 => results.push(format!("({}).to_int()", operands[0])),
             Instruction::U16FromI32 => results.push(format!("({}).to_uint16()", operands[0])),
@@ -3593,6 +3592,29 @@ mod tests {
         assert!(sink.contains("FixedArray::from_array(data[:length])"));
         assert!(sink.contains("data[:length].to_fixedarray()"));
         assert!(!sink.contains("FixedArray::makei"));
+    }
+
+    #[test]
+    fn lift_signed_bytes_with_sign_extension() {
+        let files = generate(
+            r#"
+            package a:b;
+
+            interface api {
+                read-byte: func() -> s8;
+                read-short: func() -> s16;
+            }
+
+            world client { import api; }
+            "#,
+            "client",
+        );
+        let top = file(&files, "interface/a/b/api/top.mbt");
+        let ffi = file(&files, "interface/a/b/api/ffi.mbt");
+
+        assert!(top.contains("mbt_ffi_extend8("), "{top}");
+        assert!(ffi.contains("i32.extend8_s"), "{ffi}");
+        assert!(top.contains("Int16::from_int("), "{top}");
     }
 
     #[test]
