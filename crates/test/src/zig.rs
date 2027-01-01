@@ -101,15 +101,15 @@ const wit = @import("wit");
 fn collect(comptime T: type) []const *const anyopaque {
     var out: []const *const anyopaque = &.{};
     for (std.meta.declarations(T)) |decl| {
-        const Decl = @TypeOf(@field(T, decl.name));
+        const Decl = @TypeOf(@field(T, decl));
         if (Decl == type) {
-            const Inner = @field(T, decl.name);
+            const Inner = @field(T, decl);
             switch (@typeInfo(Inner)) {
                 .@"struct", .@"enum", .@"union" => out = out ++ collect(Inner),
                 else => {},
             }
         } else if (@typeInfo(Decl) == .@"fn" and !@typeInfo(Decl).@"fn".is_generic) {
-            out = out ++ [1]*const anyopaque{@ptrCast(&@field(T, decl.name))};
+            out = out ++ [1]*const anyopaque{@ptrCast(&@field(T, decl))};
         }
     }
     return out;
