@@ -92,6 +92,15 @@ enum Opt {
         args: Common,
     },
 
+    /// Generates bindings for Java guest modules (targeting TeaVM).
+    #[cfg(feature = "teavm-java")]
+    TeavmJava {
+        #[clap(flatten)]
+        opts: wit_bindgen_teavm_java::Opts,
+        #[clap(flatten)]
+        args: Common,
+    },
+
     // doc-comments are present on `wit_bindgen_test::Opts` for clap to use.
     Test {
         #[clap(flatten)]
@@ -172,6 +181,8 @@ fn main() -> Result<()> {
         Opt::D { opts, args } => (opts.build(args.out_dir.as_ref()), args),
         #[cfg(feature = "zig")]
         Opt::Zig { opts, args } => (opts.build(), args),
+        #[cfg(feature = "teavm-java")]
+        Opt::TeavmJava { opts, args } => (opts.build(), args),
         Opt::Test { opts } => return opts.run(std::env::args_os().nth(0).unwrap().as_ref()),
     };
 
