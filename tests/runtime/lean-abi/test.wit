@@ -1,0 +1,50 @@
+package test:lean-abi;
+
+interface types {
+  record single { value: u64 }
+  record mixed {
+    tiny: u8,
+    name: string,
+    big: u64,
+    medium: u16,
+    real: f64,
+    other: string,
+    word: u32,
+    short-real: f32,
+    signed: s8,
+    wrapped: single,
+  }
+  record boxed {
+    a: option<u8>,
+    b: option<u16>,
+    c: option<u32>,
+    d: option<u64>,
+    e: option<f32>,
+    f: option<f64>,
+  }
+  record row {
+    id: u16,
+    value: option<u64>,
+  }
+  record collections {
+    bytes: list<u8>,
+    signed: list<s8>,
+    switches: list<bool>,
+    fixed: list<u8, 3>,
+    rows: list<row>,
+    groups: map<string, list<option<u64>>>,
+    matrix: list<list<u16>>,
+  }
+  check-mixed: func(value: mixed) -> bool;
+  make-mixed: func() -> mixed;
+  check-boxed: func(value: boxed) -> bool;
+  make-boxed: func() -> boxed;
+  check-collections: func(value: collections) -> bool;
+  make-collections: func() -> collections;
+}
+
+world test { export types; }
+world runner {
+  import types;
+  export run: func();
+}

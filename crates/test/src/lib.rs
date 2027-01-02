@@ -19,6 +19,7 @@ mod csharp;
 mod custom;
 mod d;
 mod go;
+mod lean;
 mod moonbit;
 mod runner;
 mod rust;
@@ -233,6 +234,7 @@ enum Language {
     Go,
     D,
     Zig,
+    Lean,
     Custom(custom::Language),
 }
 
@@ -457,6 +459,7 @@ impl Runner {
             "go" => Language::Go,
             "d" => Language::D,
             "zig" => Language::Zig,
+            "lean" => Language::Lean,
             other => Language::Custom(custom::Language::lookup(self, other)?),
         };
 
@@ -1373,6 +1376,7 @@ impl Language {
         Language::Go,
         Language::D,
         Language::Zig,
+        Language::Lean,
     ];
 
     fn obj(&self) -> &dyn LanguageMethods {
@@ -1386,6 +1390,7 @@ impl Language {
             Language::Go => &go::Go,
             Language::D => &d::D,
             Language::Zig => &zig::Zig,
+            Language::Lean => &lean::Lean,
             Language::Custom(custom) => custom,
         }
     }

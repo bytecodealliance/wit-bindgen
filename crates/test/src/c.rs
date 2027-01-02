@@ -16,7 +16,7 @@ pub struct COpts {
 
     /// Name of the C target to compile for.
     #[clap(long, default_value = "wasm32-wasip2", value_name = "TARGET")]
-    c_target: String,
+    pub(crate) c_target: String,
 }
 
 pub struct C;

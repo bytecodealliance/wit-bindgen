@@ -1,0 +1,6 @@
+{
+  "name": "wit-bindgen-lean-tests",
+  "version": "0.0.0",
+  "description": "Toolchain dependencies for the Lean tests: a wasm32-wasip2 build of the Lean runtime.",
+  "dependencies": ["lean4-wasi"]
+}

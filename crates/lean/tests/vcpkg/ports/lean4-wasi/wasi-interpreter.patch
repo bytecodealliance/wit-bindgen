@@ -1,0 +1,16 @@
+diff --git a/src/library/ir_interpreter.cpp b/src/library/ir_interpreter.cpp
+--- a/src/library/ir_interpreter.cpp
++++ b/src/library/ir_interpreter.cpp
+@@ -357,8 +357,12 @@
+         }
+     }
+     return nullptr;
++#elif defined(LEAN_WASI)
++    // Native symbol lookup is optional; WASI components have no dynamic linker.
++    (void)sym;
++    return nullptr;
+ #else
+     return dlsym(RTLD_DEFAULT, sym);
+ #endif
+ }
+ 
