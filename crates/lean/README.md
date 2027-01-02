@@ -212,5 +212,5 @@ has a Lean implementation (`test.lean`) and a Lean runner (`runner.lean`), and p
 runner/test pairings with C under Wasmtime (accessors need Wasmtime 51 or later). Of the async
 tests, `simple-stream`, `simple-stream-payload`, `pending-import`, `cancel-import`,
 `future-cancel-read`, `future-cancel-write` and `ping-pong` (also with a Lean test, for callback exports) have Lean runners paired with the C tests, and
-`async-import-values` pairs Lean with Lean. `tests/native/run.sh` exercises the
+`async-import-results` pairs Lean with Lean and checks Lean task spawning. `tests/native/run.sh` exercises the
 bridge natively against a mock implementation of the imports.

@@ -233,7 +233,7 @@ jobs:
         chmod +x /tmp/wasmtime-p3.sh
         cd ../../../..
         cargo run test --languages c,lean --c-target wasm32-wasip3 --runner /tmp/wasmtime-p3.sh \
-          tests/runtime/lean-tasks crates/lean/tests/threads tests/runtime/lean-abi --artifacts target/artifacts-p3
+          tests/runtime/async-import-results crates/lean/tests/threads tests/runtime/lean-abi --artifacts target/artifacts-p3
       working-directory: crates/lean/tests/vcpkg
       if: matrix.lang == 'lean' && matrix.os != 'windows-latest'
 

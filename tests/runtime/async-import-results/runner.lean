@@ -6,7 +6,6 @@ open Runner
 def check (name : String) (ok : Bool) : IO Unit :=
   unless ok do throw (IO.userError s!"check failed: {name}")
 
-/-- Waits for the subtask to return, then takes its result. -/
 def finish (sub : Subtask α) : IO α := do
   if (← sub.state) != .returned then
     let set ← WaitableSet.new
@@ -24,16 +23,26 @@ def finish (sub : Subtask α) : IO α := do
   | none => throw (IO.userError "no result")
 
 def body : IO Unit := do
-  check "many" ((← finish (← I.many 1 "abc" ⟨"de", 10⟩)) == 1 + 3 + 2 + 10)
-  let r ← finish (← I.one ⟨"hi", 41⟩)
-  check "one" (r.a == "hi!" && r.b == 42)
-  check "text" ((← finish (← I.text "ab")) == "abab")
-  finish (← I.nothing)
-  check "scalar" ((← finish (← I.scalar 21)) == 42)
-  -- A result is only available once.
-  let sub ← I.scalar 1
-  let _ ← finish sub
-  check "no second result" ((← sub.result).isNone)
+  let tasks := (List.range 4).map fun i =>
+    Task.spawn fun _ => (List.range (1000 * (i + 1))).foldl (· + ·) 0
+  check "Task.spawn" (tasks.map Task.get == [499500, 1999000, 4498500, 7998000])
+
+  let task ← IO.asTask (pure ((List.range 100).foldl (fun a i => a + i.toUInt64) 0))
+  check "IO.asTask" (match task.get with
+    | .ok v => v == 4950
+    | .error _ => false)
+
+  check "echo" ((← finish (← I.echo "hi")) == "hi!")
+
+  let p ← finish (← I.makePoint 3 4)
+  check "point" (p.x == 3 && p.y == 4 && p.label == "(3, 4)")
+
+  let reader ← finish (← I.words #["ignored"])
+  let (st, buf) ← reader.read 3
+  check "words read" (!st.isBlocked && st.state == .completed && st.count == 3)
+  check "words" ((← buf.take st.count) == #["a", "bb", "ccc"])
+  buf.release
+  reader.drop
 
 @[export lean_exports_runner_run] def run : Runner.Export.run := do
   let r ← (do
