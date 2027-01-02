@@ -325,7 +325,7 @@ impl<'a> Gen<'a> {
                 base
             };
             let mut unique = candidate;
-            while !used_mod_names.insert(unique.clone()) {
+            while unique == "abi_" || unique == "raw_" || !used_mod_names.insert(unique.clone()) {
                 unique.push('_');
             }
             module_names.insert(id, unique);
@@ -618,7 +618,7 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 Handle::Borrow(resource) => {
-                    w.push_str("abi.Borrowed(");
+                    w.push_str("abi_.Borrowed(");
                     self.write_type_id(w, *resource);
                     w.push(')');
                     return;
@@ -645,7 +645,7 @@ impl<'a> Gen<'a> {
                 self.write_ref(w, Some(t));
             }
             TypeDefKind::Result(r) => {
-                w.push_str("abi.Result(");
+                w.push_str("abi_.Result(");
                 self.write_ref(w, r.ok.as_ref());
                 w.push_str(", ");
                 self.write_ref(w, r.err.as_ref());
@@ -813,7 +813,13 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn write_type(&mut self, w: &mut String, id: TypeId, funcs: &IndexMap<String, Function>) {
+    fn write_type(
+        &mut self,
+        w: &mut String,
+        id: TypeId,
+        funcs: &IndexMap<String, Function>,
+        file_scope: &IndexSet<String>,
+    ) {
         let ty_def = &self.resolve.types[id];
         let wit_name = ty_def.name.as_deref().unwrap();
         let name = words(wit_name, Style::Title);
@@ -882,12 +888,12 @@ impl<'a> Gen<'a> {
                 let drop_id = fmt_id(&format!("[resource-drop]{wit_name}"));
                 let _ = write!(
                     w,
-                    "enum(u32) {{\n    _,\n\n    pub const resource_drop = &raw.{drop_id};\n\n"
+                    "enum(u32) {{\n    _,\n\n    pub const resource_drop = &raw_.{drop_id};\n\n"
                 );
-                self.write_methods(w, id, &name, funcs);
+                self.write_methods(w, id, &name, funcs, file_scope);
                 let _ = write!(
                     w,
-                    "    /// Keeps the handle alive past the current callback. Release it with `deinit`.\n    pub fn keep(self: {name}) void {{\n        abi.keep({name}, self);\n    }}\n\n    /// Releases the handle now instead of when the callback returns.\n    pub fn deinit(self: {name}) void {{\n        abi.drop({name}, self);\n    }}\n}};\n\n"
+                    "    /// Keeps the handle alive past the current callback. Release it with `deinit`.\n    pub fn keep(self: {name}) void {{\n        abi_.keep({name}, self);\n    }}\n\n    /// Releases the handle now instead of when the callback returns.\n    pub fn deinit(self: {name}) void {{\n        abi_.drop({name}, self);\n    }}\n}};\n\n"
                 );
             }
             TypeDefKind::Type(_)
@@ -917,8 +923,9 @@ impl<'a> Gen<'a> {
         resource: TypeId,
         resource_name: &str,
         funcs: &IndexMap<String, Function>,
+        file_scope: &IndexSet<String>,
     ) {
-        let mut scope = IndexSet::new();
+        let mut scope = file_scope.clone();
         for reserved in ["resource_drop", "keep", "deinit"] {
             scope.insert(reserved.to_string());
         }
@@ -935,16 +942,16 @@ impl<'a> Gen<'a> {
     }
 
     fn param_name(&self, param: &Param, scope: &IndexSet<String>) -> String {
-        let name = words(&param.name, Style::Snake);
-        if scope.contains(&name)
-            || name == "abi"
-            || name == "raw"
+        let mut name = words(&param.name, Style::Snake);
+        while scope.contains(&name)
+            || name == "abi_"
+            || name == "raw_"
             || self
                 .imported
                 .iter()
                 .any(|&iface| self.module_name(iface) == name)
         {
-            return format!("{name}_");
+            name.push('_');
         }
         name
     }
@@ -1000,7 +1007,7 @@ impl<'a> Gen<'a> {
 
         let _ = write!(
             w,
-            " {{\n{indent}    return abi.call(raw.{}, ",
+            " {{\n{indent}    return abi_.call(raw_.{}, ",
             fmt_id(&func.name)
         );
         self.write_ref(w, func.result.as_ref());
@@ -1014,7 +1021,7 @@ impl<'a> Gen<'a> {
                 w.push_str(", ");
             }
             if self.is_borrow(&p.ty) {
-                let _ = write!(w, "abi.borrow({})", fmt_id(name));
+                let _ = write!(w, "abi_.borrow({})", fmt_id(name));
             } else {
                 let _ = write!(w, "{}", fmt_id(name));
             }
@@ -1094,7 +1101,7 @@ impl<'a> Gen<'a> {
                 body.push('\n');
             }
             in_aliases = is_alias;
-            self.write_type(&mut body, id, funcs);
+            self.write_type(&mut body, id, funcs, &scope);
         }
         if in_aliases {
             body.push('\n');
@@ -1124,9 +1131,9 @@ impl<'a> Gen<'a> {
         }
 
         let mut out = Self::header();
-        let uses_abi = !raw.is_empty() || body.contains("abi.");
+        let uses_abi = !raw.is_empty() || body.contains("abi_.");
         if uses_abi {
-            let _ = writeln!(out, "const abi = @import(\"{}\");", self.abi_path);
+            let _ = writeln!(out, "const abi_ = @import(\"{}\");", self.abi_path);
         }
         self.write_imports(&mut out);
         if uses_abi || !self.used.is_empty() || self.used_root {
@@ -1134,7 +1141,7 @@ impl<'a> Gen<'a> {
         }
         out.push_str(&body);
         if !raw.is_empty() {
-            let _ = write!(out, "const raw = struct {{\n{raw}}};\n");
+            let _ = write!(out, "const raw_ = struct {{\n{raw}}};\n");
         }
         format!("{}\n", out.trim_end_matches('\n'))
     }
@@ -1186,7 +1193,7 @@ impl<'a> Gen<'a> {
                 body.push('\n');
             }
             in_aliases = is_alias;
-            self.write_type(&mut body, id, &funcs);
+            self.write_type(&mut body, id, &funcs, &scope);
         }
         if in_aliases {
             body.push('\n');
@@ -1216,9 +1223,9 @@ impl<'a> Gen<'a> {
         }
 
         let mut out = Self::header();
-        let uses_abi = !raw.is_empty() || body.contains("abi.");
+        let uses_abi = !raw.is_empty() || body.contains("abi_.");
         if uses_abi {
-            let _ = writeln!(out, "const abi = @import(\"{}\");", self.abi_path);
+            let _ = writeln!(out, "const abi_ = @import(\"{}\");", self.abi_path);
         }
         self.write_imports(&mut out);
         if uses_abi || !self.used.is_empty() {
@@ -1226,7 +1233,7 @@ impl<'a> Gen<'a> {
         }
         out.push_str(&body);
         if !raw.is_empty() {
-            let _ = write!(out, "const raw = struct {{\n{raw}}};\n");
+            let _ = write!(out, "const raw_ = struct {{\n{raw}}};\n");
         }
         format!("{}\n", out.trim_end_matches('\n'))
     }
@@ -1258,8 +1265,8 @@ impl<'a> Gen<'a> {
             sig.result.map_or("void", |r| r.as_str())
         );
 
-        w.push_str("            abi.beginCall();\n");
-        w.push_str("            const args = abi.liftArgs(std.meta.ArgsTuple(@TypeOf(impl)), ");
+        w.push_str("            abi_.beginCall();\n");
+        w.push_str("            const args = abi_.liftArgs(std.meta.ArgsTuple(@TypeOf(impl)), ");
         w.push_str(if sig.params.len() > 1 { ".{ " } else { ".{" });
         for i in 0..sig.params.len() {
             if i != 0 {
@@ -1274,15 +1281,15 @@ impl<'a> Gen<'a> {
         });
 
         if !sig.indirect {
-            w.push_str("            defer abi.endCall();\n");
+            w.push_str("            defer abi_.endCall();\n");
         }
-        w.push_str("            return abi.lowerReturn(");
+        w.push_str("            return abi_.lowerReturn(");
         self.write_ref(w, func.result.as_ref());
         w.push_str(", @call(.auto, impl, args));\n        }\n");
 
         if sig.indirect {
             w.push_str(
-                "\n        fn post(_: i32) callconv(.c) void {\n            abi.endCall();\n        }\n",
+                "\n        fn post(_: i32) callconv(.c) void {\n            abi_.endCall();\n        }\n",
             );
         }
         let _ = writeln!(
@@ -1310,7 +1317,7 @@ impl<'a> Gen<'a> {
     fn exports_pass(&mut self) -> String {
         let mut scope = IndexSet::new();
         scope.insert("std".to_string());
-        scope.insert("abi".to_string());
+        scope.insert("abi_".to_string());
         if self.used_root {
             scope.insert("root".to_string());
         }
@@ -1351,7 +1358,7 @@ impl<'a> Gen<'a> {
         let mut out = Self::header();
         let _ = writeln!(
             out,
-            "const std = @import(\"std\");\nconst abi = @import(\"{}\");",
+            "const std = @import(\"std\");\nconst abi_ = @import(\"{}\");",
             self.abi_path
         );
         self.write_imports(&mut out);
