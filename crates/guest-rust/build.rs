@@ -16,7 +16,9 @@ fn main() {
     let target_family = env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or(String::new());
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or(String::new());
 
-    if target_family != "wasm" {
+    // Cargo joins multiple families with commas, for example `unix,wasm` on
+    // Emscripten.
+    if !target_family.split(',').any(|family| family == "wasm") {
         return;
     }
 
