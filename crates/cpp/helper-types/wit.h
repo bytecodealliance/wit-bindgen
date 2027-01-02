@@ -1,4 +1,3 @@
-#pragma once
 #ifndef WIT_BINDGEN_WIT_H_DEFINED
 #define WIT_BINDGEN_WIT_H_DEFINED
 
