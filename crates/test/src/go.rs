@@ -8,6 +8,7 @@ use std::process::Command;
 pub struct Go;
 
 /// Go-specific state, stored in `Runner`, detected during `prepare`.
+#[derive(Debug)]
 pub struct State {
     /// Whether the Go toolchain in use supports the `runtime.wasiOnIdle` hook
     /// required for component model async support.
@@ -94,7 +95,7 @@ impl LanguageMethods for Go {
         &[("pkg-name", &["--pkg-name", "wit_component"])]
     }
 
-    fn prepare(&self, runner: &mut Runner) -> Result<()> {
+    fn prepare(&self, runner: &mut Runner, _name: &str) -> Result<()> {
         let cwd = env::current_dir()?;
         let dir = cwd.join(&runner.opts.artifacts).join("go");
         let bindings_dir = cwd.join("wit_component");

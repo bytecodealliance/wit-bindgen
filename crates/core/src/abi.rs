@@ -560,6 +560,8 @@ def_instruction! {
         CallWasm {
             name: &'a str,
             sig: &'a WasmSignature,
+            module_prefix: &'a str,
+            func: &'a Function, // needed for hash calculation
         } : [sig.params.len()] => [sig.results.len()],
 
         /// Same as `CallWasm`, except the dual where an interface is being
@@ -718,6 +720,8 @@ pub enum LiftLower {
     /// SourceLanguage --lower-args--> Wasm; call; Wasm --lift-results--> SourceLanguage
     /// ```
     LowerArgsLiftResults,
+    /// Symmetric calling convention
+    Symmetric,
 }
 
 /// Trait for language implementors to use to generate glue code between native
@@ -792,6 +796,18 @@ pub trait Bindgen {
     /// "canonical" form for lists. This dictates whether the `ListCanonLower`
     /// and `ListCanonLift` instructions are used or not.
     fn is_list_canonical(&self, resolve: &Resolve, element: &Type) -> bool;
+
+    /// Whether symmetric async exports should go through the deferred
+    /// `AsyncTaskReturn` protocol: results are written via `return_pointer`
+    /// and `AsyncTaskReturn` is emitted so the generator can capture the body
+    /// as a separate `_return` function (used by the C generator).
+    ///
+    /// Generators that keep the old symmetric behaviour (results are written
+    /// to the caller supplied result pointer argument, no task-return is
+    /// emitted, e.g. Rust) leave this at `false`.
+    fn symmetric_deferred_task_return(&self) -> bool {
+        false
+    }
 }
 
 /// Generates an abstract sequence of instructions which represents this
@@ -818,7 +834,13 @@ pub fn call(
     bindgen: &mut impl Bindgen,
     async_: bool,
 ) {
-    Generator::new(resolve, world, bindgen).call(func, variant, lift_lower, async_);
+    if matches!(lift_lower, LiftLower::Symmetric) {
+        let sig = resolve.wasm_signature_symmetric(world, variant, func, true);
+        Generator::new(resolve, world, bindgen, true)
+            .call_with_signature(func, sig, variant, lift_lower, async_);
+    } else {
+        Generator::new(resolve, world, bindgen, false).call(func, variant, lift_lower, async_);
+    }
 }
 
 pub fn lower_to_memory<B: Bindgen>(
@@ -828,8 +850,9 @@ pub fn lower_to_memory<B: Bindgen>(
     address: B::Operand,
     value: B::Operand,
     ty: &Type,
+    symmetric: bool,
 ) {
-    let mut generator = Generator::new(resolve, world, bindgen);
+    let mut generator = Generator::new(resolve, world, bindgen, symmetric);
     // TODO: make this configurable? Right now this function is only called for
     // future/stream callbacks so it's appropriate to skip realloc here as it's
     // all "lower for wasm import", but this might get reused for something else
@@ -845,8 +868,9 @@ pub fn lower_flat<B: Bindgen>(
     bindgen: &mut B,
     value: B::Operand,
     ty: &Type,
+    symmetric: bool,
 ) -> Vec<B::Operand> {
-    let mut generator = Generator::new(resolve, world, bindgen);
+    let mut generator = Generator::new(resolve, world, bindgen, symmetric);
     generator.stack.push(value);
     generator.realloc = Some(Realloc::Export("cabi_realloc"));
     generator.lower(ty);
@@ -859,8 +883,9 @@ pub fn lift_from_memory<B: Bindgen>(
     bindgen: &mut B,
     address: B::Operand,
     ty: &Type,
+    symmetric: bool,
 ) -> B::Operand {
-    let mut generator = Generator::new(resolve, world, bindgen);
+    let mut generator = Generator::new(resolve, world, bindgen, symmetric);
     generator.read_from_memory(ty, address, Default::default());
     generator.stack.pop().unwrap()
 }
@@ -872,7 +897,7 @@ pub fn lift_from_memory<B: Bindgen>(
 /// functions and will primarily generate `GuestDeallocate*` instructions,
 /// plus others used as input to those instructions.
 pub fn post_return(resolve: &Resolve, world: WorldId, func: &Function, bindgen: &mut impl Bindgen) {
-    Generator::new(resolve, world, bindgen).post_return(func);
+    Generator::new(resolve, world, bindgen, false).post_return(func);
 }
 
 /// Returns whether the `Function` specified needs a post-return function to
@@ -949,7 +974,7 @@ pub fn deallocate_lists_in_types<B: Bindgen>(
     indirect: bool,
     bindgen: &mut B,
 ) {
-    Generator::new(resolve, world, bindgen).deallocate_in_types(
+    Generator::new(resolve, world, bindgen, false).deallocate_in_types(
         types,
         operands,
         indirect,
@@ -967,7 +992,7 @@ pub fn deallocate_lists_and_own_in_types<B: Bindgen>(
     indirect: bool,
     bindgen: &mut B,
 ) {
-    Generator::new(resolve, world, bindgen).deallocate_in_types(
+    Generator::new(resolve, world, bindgen, false).deallocate_in_types(
         types,
         operands,
         indirect,
@@ -1009,13 +1034,19 @@ struct Generator<'a, B: Bindgen> {
     stack: Vec<B::Operand>,
     return_pointer: Option<B::Operand>,
     realloc: Option<Realloc>,
+    symmetric: bool,
 }
 
 const MAX_FLAT_PARAMS: usize = 16;
 const MAX_FLAT_ASYNC_PARAMS: usize = 4;
 
 impl<'a, B: Bindgen> Generator<'a, B> {
-    fn new(resolve: &'a Resolve, world: WorldId, bindgen: &'a mut B) -> Generator<'a, B> {
+    fn new(
+        resolve: &'a Resolve,
+        world: WorldId,
+        bindgen: &'a mut B,
+        symmetric: bool,
+    ) -> Generator<'a, B> {
         Generator {
             resolve,
             world,
@@ -1025,11 +1056,24 @@ impl<'a, B: Bindgen> Generator<'a, B> {
             stack: Vec::new(),
             return_pointer: None,
             realloc: None,
+            symmetric,
         }
     }
 
     fn call(&mut self, func: &Function, variant: AbiVariant, lift_lower: LiftLower, async_: bool) {
         let sig = self.resolve.wasm_signature(self.world, variant, func);
+        self.call_with_signature(func, sig, variant, lift_lower, async_);
+    }
+
+    fn call_with_signature(
+        &mut self,
+        func: &Function,
+        sig: WasmSignature,
+        variant: AbiVariant,
+        lift_lower: LiftLower,
+        async_: bool,
+    ) {
+        // const MAX_FLAT_PARAMS: usize = 16;
 
         // Lowering parameters calling a wasm import _or_ returning a result
         // from an async-lifted wasm export means we don't need to pass
@@ -1051,8 +1095,14 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         };
         assert!(self.realloc.is_none());
 
-        match lift_lower {
-            LiftLower::LowerArgsLiftResults => {
+        let language_to_abi = matches!(lift_lower, LiftLower::LowerArgsLiftResults)
+            || (matches!(lift_lower, LiftLower::Symmetric)
+                && matches!(
+                    variant,
+                    AbiVariant::GuestImport | AbiVariant::GuestImportAsync
+                ));
+        match language_to_abi {
+            true => {
                 self.realloc = Some(realloc);
 
                 // Create a function that performs individual lowering of operands
@@ -1115,6 +1165,8 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 }
                 self.realloc = None;
 
+                let mut retptr_oprnd = None;
+
                 // If necessary we may need to prepare a return pointer for this ABI.
                 if matches!(
                     variant,
@@ -1124,6 +1176,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                     let info = self.bindgen.sizes().params(&func.result);
                     let ptr = self.bindgen.return_pointer(info.size, info.align);
                     self.return_pointer = Some(ptr.clone());
+                    retptr_oprnd = Some(ptr.clone());
                     self.stack.push(ptr);
                 }
 
@@ -1132,10 +1185,43 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 self.emit(&Instruction::CallWasm {
                     name: &func.name,
                     sig: &sig,
+                    module_prefix: Default::default(),
+                    func,
                 });
 
-                // Handle the result
-                if sig.retptr {
+                if matches!(lift_lower, LiftLower::Symmetric) && sig.retptr {
+                    // In symmetric mode, if a retptr was used, the CallWasm return
+                    // value (task pointer for async, or nothing for sync) may be on
+                    // the stack. Pop it if async since we don't need the task pointer.
+                    if async_ && !sig.results.is_empty() {
+                        self.stack.pop().unwrap();
+                    }
+                    if let Some(ptr) = retptr_oprnd {
+                        self.read_results_from_memory(
+                            &func.result,
+                            ptr.clone(),
+                            Default::default(),
+                        );
+                    }
+                } else if !(sig.retptr || async_) {
+                    // With no return pointer in use we can simply lift the
+                    // result(s) of the function from the result of the core
+                    // wasm function.
+                    if let Some(ty) = &func.result {
+                        self.lift(ty)
+                    }
+                } else if async_ && !sig.retptr {
+                    if matches!(lift_lower, LiftLower::Symmetric) {
+                        // todo
+                        // await_result
+                        self.stack.pop().unwrap();
+                    } else if variant == AbiVariant::GuestImportAsync {
+                        if let Some(ty) = &func.result {
+                            self.stack.pop().unwrap();
+                            self.lift(ty);
+                        }
+                    }
+                } else {
                     // If there is a return pointer, we must get the pointer to where results
                     // should be stored, and store the results there?
 
@@ -1183,23 +1269,17 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                             amt: usize::from(func.result.is_some()),
                         });
                     }
-                } else if !async_ {
-                    // With no return pointer in use for a synchronous call, we can simply lift the
-                    // result(s) of the function from the result of the core wasm function. For async
-                    // calls, the component result is delivered via `task.return` and core result is
-                    // async progress.
-                    if let Some(ty) = &func.result {
-                        self.lift(ty)
-                    }
-                } else if variant == AbiVariant::GuestImportAsync {
-                    if let Some(ty) = &func.result {
-                        self.stack.pop().unwrap();
-                        self.lift(ty);
-                    }
                 }
 
                 // Emit the function return
-                if async_ {
+                if async_ && matches!(lift_lower, LiftLower::Symmetric) {
+                    // For symmetric async imports, emit a normal Return if there are results
+                    // that were lifted from the retptr.
+                    self.emit(&Instruction::Return {
+                        func,
+                        amt: usize::from(func.result.is_some()),
+                    });
+                } else if async_ {
                     if sig.retptr {
                         // In an async guest import with retptr, CallWasm pushed the status result `ret`,
                         // and `read_results_from_memory` pushed the lifted result. Pop `ret` so only the
@@ -1222,8 +1302,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                     });
                 }
             }
-
-            LiftLower::LiftArgsLowerResults => {
+            false => {
                 let max_flat_params = match (variant, async_) {
                     (AbiVariant::GuestImportAsync, _is_async @ true) => MAX_FLAT_ASYNC_PARAMS,
                     _ => MAX_FLAT_PARAMS,
@@ -1289,18 +1368,33 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 // Note that in the async import case the code below deals with the CM function being lowered,
                 // not the core function that is underneath that (i.e. func.result may be empty,
                 // where the associated core function underneath must have a i32 status code result)
-                let (lower_to_memory, async_flat_results) = match (async_, &func.result) {
-                    // All async cases pass along the function results and flatten where necesary
-                    (_is_async @ true, func_result) => {
-                        let results = match &func_result {
-                            Some(ty) => self.flat_types(ty, Some(max_flat_params)),
-                            None => Some(Vec::new()),
-                        };
-                        (results.is_none(), Some(results))
-                    }
-                    // All other non-async cases
-                    (_is_async @ false, _) => (sig.retptr, None),
-                };
+                let (lower_to_memory, async_flat_results) =
+                    match (variant, async_, &func.result, self.symmetric) {
+                        // Async guest imports return a i32 status code
+                        (
+                            AbiVariant::GuestImport | AbiVariant::GuestImportAsync,
+                            _is_async @ true,
+                            None,
+                            true,
+                        ) => (sig.params.is_empty(), Some(Some(vec![WasmType::Pointer]))),
+                        // All async cases pass along the function results and flatten where necesary
+                        (_, _is_async @ true, func_result, false) => {
+                            let results = match &func_result {
+                                Some(ty) => self.flat_types(ty, Some(max_flat_params)),
+                                None => Some(Vec::new()),
+                            };
+                            (results.is_none(), Some(results))
+                        }
+                        (_, _is_async @ true, func_result, true) => {
+                            if func_result.is_some() {
+                                (true, Some(Some(vec![WasmType::Pointer])))
+                            } else {
+                                (false, Some(Some(vec![])))
+                            }
+                        }
+                        // All other non-async cases
+                        (_, _is_async @ false, _, _) => (sig.retptr, None),
+                    };
 
                 // This was dynamically allocated by the caller (or async start
                 // function) so after it's been read by the guest we need to
@@ -1309,7 +1403,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 | AbiVariant::GuestExportAsync
                 | AbiVariant::GuestExportAsyncStackful = variant
                 {
-                    if sig.indirect_params && !async_ {
+                    if sig.indirect_params && !async_ && lift_lower != LiftLower::Symmetric {
                         let ElementInfo { size, align } = self
                             .bindgen
                             .sizes()
@@ -1322,10 +1416,15 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 self.realloc = Some(realloc);
 
                 // Perform memory lowing of relevant results, including out pointers as well as traditional results
-                match (lower_to_memory, sig.retptr, variant) {
+                match (
+                    lower_to_memory,
+                    sig.retptr,
+                    variant,
+                    lift_lower == LiftLower::Symmetric,
+                ) {
                     // For sync calls, if no lowering to memory is required and there *is* a return pointer in use
                     // then we need to lower then simply lower the result(s) and return that directly from the function.
-                    (_lower_to_memory @ false, _, _) => {
+                    (_lower_to_memory @ false, _, _, _) => {
                         if let Some(ty) = &func.result {
                             self.lower(ty);
                         }
@@ -1343,15 +1442,38 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                         _lower_to_memory @ true,
                         _has_ret_ptr @ true,
                         AbiVariant::GuestImport | AbiVariant::GuestImportAsync,
-                    ) => {
-                        self.emit(&Instruction::GetArg {
-                            nth: sig.params.len() - 1,
-                        });
-                        let ptr = self
-                            .stack
-                            .pop()
-                            .expect("empty stack during result lower to memory");
-                        self.write_params_to_memory(&func.result, ptr, Default::default());
+                        false,
+                    )
+                    | (_lower_to_memory @ _, _has_ret_ptr @ _, _, true) => {
+                        if async_
+                            && self.bindgen.symmetric_deferred_task_return()
+                            && matches!(
+                                variant,
+                                AbiVariant::GuestExport | AbiVariant::GuestExportAsync
+                            )
+                        {
+                            // For symmetric async exports, use return_pointer so
+                            // the DeferredTaskReturn body uses `ptr` variable
+                            // rather than the adapter's param name.
+                            let ElementInfo { size, align } =
+                                self.bindgen.sizes().params(&func.result);
+                            let ptr = self.bindgen.return_pointer(size, align);
+                            self.write_params_to_memory(
+                                &func.result,
+                                ptr.clone(),
+                                Default::default(),
+                            );
+                            self.stack.push(ptr);
+                        } else {
+                            self.emit(&Instruction::GetArg {
+                                nth: sig.params.len() - 1,
+                            });
+                            let ptr = self
+                                .stack
+                                .pop()
+                                .expect("empty stack during result lower to memory");
+                            self.write_params_to_memory(&func.result, ptr, Default::default());
+                        }
                     }
 
                     // Lowering to memory for a guest export
@@ -1361,7 +1483,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                     // value was stored at. Allocate some space here
                     // (statically) and then write the result into that
                     // memory, returning the pointer at the end.
-                    (_lower_to_memory @ true, _, variant) => match variant {
+                    (_lower_to_memory @ true, _, variant, _) => match variant {
                         AbiVariant::GuestExport
                         | AbiVariant::GuestExportAsync
                         | AbiVariant::GuestExportAsyncStackful => {
@@ -1373,7 +1495,9 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                                 ptr.clone(),
                                 Default::default(),
                             );
-                            self.stack.push(ptr);
+                            if !matches!(lift_lower, LiftLower::Symmetric) {
+                                self.stack.push(ptr);
+                            }
                         }
                         AbiVariant::GuestImport | AbiVariant::GuestImportAsync => {
                             unreachable!(
@@ -1386,16 +1510,20 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 }
 
                 // Build and emit the appropriate return
-                match (variant, async_flat_results) {
+                match (variant, async_flat_results, self.symmetric) {
                     // Async guest imports always return a i32 status code
-                    (AbiVariant::GuestImport | AbiVariant::GuestImportAsync, None) if async_ => {
+                    (AbiVariant::GuestImport | AbiVariant::GuestImportAsync, None, false)
+                        if async_ =>
+                    {
                         unreachable!("async guest imports must have a return")
                     }
 
                     // Async guest imports with results return the status code, not a pointer to any results
-                    (AbiVariant::GuestImport | AbiVariant::GuestImportAsync, Some(results))
-                        if async_ =>
-                    {
+                    (
+                        AbiVariant::GuestImport | AbiVariant::GuestImportAsync,
+                        Some(results),
+                        false,
+                    ) if async_ => {
                         let name = &format!("[task-return]{}", func.name);
                         let params = results.as_deref().unwrap_or_default();
                         self.emit(&Instruction::AsyncTaskReturn { name, params });
@@ -1405,14 +1533,14 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                     //
                     // In practice, async imports should not end up here, as the returned result of an
                     // async import is *not* a pointer but instead a status code.
-                    (_, Some(results)) => {
+                    (_, Some(results), false) => {
                         let name = &format!("[task-return]{}", func.name);
                         let params = results.as_deref().unwrap_or(&[WasmType::Pointer]);
                         self.emit(&Instruction::AsyncTaskReturn { name, params });
                     }
 
                     // All async/non-async cases with no results
-                    (_, None) => {
+                    (_, None, false) => {
                         if async_ {
                             let name = &format!("[task-return]{}", func.name);
                             self.emit(&Instruction::AsyncTaskReturn {
@@ -1429,6 +1557,27 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                                 amt: sig.results.len(),
                             });
                         }
+                    }
+                    (AbiVariant::GuestExportAsync, Some(results), true) => {
+                        if self.bindgen.symmetric_deferred_task_return() {
+                            let name = &format!("[task-return]{}", func.name);
+                            let params = results.as_deref().unwrap_or_default();
+                            self.emit(&Instruction::AsyncTaskReturn { name, params });
+                        }
+                    }
+                    (_, _, true) if async_ && self.bindgen.symmetric_deferred_task_return() => {
+                        let name = &format!("[task-return]{}", func.name);
+                        self.emit(&Instruction::AsyncTaskReturn {
+                            name: name,
+                            params: &[],
+                        });
+                    }
+                    (_, _, true) => {
+                        // not right, but avoids trap for now
+                        self.emit(&Instruction::Return {
+                            func,
+                            amt: sig.results.len(),
+                        });
                     }
                 }
 
@@ -1778,6 +1927,8 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         use Instruction::*;
 
         match *ty {
+            // Builtin types need different flavors of storage instructions
+            // depending on the size of the value written.
             Type::Bool => self.emit(&BoolFromI32),
             Type::S8 => self.emit(&S8FromI32),
             Type::U8 => self.emit(&U8FromI32),
@@ -1988,8 +2139,6 @@ impl<'a, B: Bindgen> Generator<'a, B> {
         use Instruction::*;
 
         match *ty {
-            // Builtin types need different flavors of storage instructions
-            // depending on the size of the value written.
             Type::Bool | Type::U8 | Type::S8 => {
                 self.lower_and_emit(ty, addr, &I32Store8 { offset })
             }
@@ -2010,7 +2159,11 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 TypeDefKind::Map(_, _) => self.write_list_to_memory(ty, addr, offset),
 
                 TypeDefKind::Future(_) | TypeDefKind::Stream(_) | TypeDefKind::Handle(_) => {
-                    self.lower_and_emit(ty, addr, &I32Store { offset })
+                    if self.symmetric {
+                        self.lower_and_emit(ty, addr, &PointerStore { offset })
+                    } else {
+                        self.lower_and_emit(ty, addr, &I32Store { offset })
+                    }
                 }
 
                 // Decompose the record into its components and then write all
@@ -2219,7 +2372,11 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 TypeDefKind::Map(_, _) => self.read_list_from_memory(ty, addr, offset),
 
                 TypeDefKind::Future(_) | TypeDefKind::Stream(_) | TypeDefKind::Handle(_) => {
-                    self.emit_and_lift(ty, addr, &I32Load { offset })
+                    if self.symmetric {
+                        self.emit_and_lift(ty, addr, &PointerLoad { offset })
+                    } else {
+                        self.emit_and_lift(ty, addr, &I32Load { offset })
+                    }
                 }
 
                 TypeDefKind::Resource => {
@@ -2547,7 +2704,6 @@ impl<'a, B: Bindgen> Generator<'a, B> {
                 });
                 self.deallocate(ty, what);
             }
-
             Type::Bool
             | Type::U8
             | Type::S8
@@ -2561,7 +2717,6 @@ impl<'a, B: Bindgen> Generator<'a, B> {
             | Type::F32
             | Type::F64
             | Type::ErrorContext => {}
-
             Type::Id(id) => match &self.resolve.types[id].kind {
                 TypeDefKind::Type(t) => self.deallocate_indirect(t, addr, offset, what),
 
@@ -2687,7 +2842,7 @@ impl<'a, B: Bindgen> Generator<'a, B> {
     }
 
     fn flat_types(&self, ty: &Type, max_params: Option<usize>) -> Option<Vec<WasmType>> {
-        flat_types(self.resolve, self.world, ty, max_params)
+        flat_types_symmetric(self.resolve, self.world, ty, max_params, self.symmetric)
     }
 }
 
@@ -2763,10 +2918,21 @@ pub fn flat_types(
     ty: &Type,
     max_params: Option<usize>,
 ) -> Option<Vec<WasmType>> {
+    flat_types_symmetric(resolve, world, ty, max_params, false)
+}
+
+/// Like [`flat_types`]; in the symmetric ABI handles, futures and streams are pointers.
+pub fn flat_types_symmetric(
+    resolve: &Resolve,
+    world: WorldId,
+    ty: &Type,
+    max_params: Option<usize>,
+    symmetric: bool,
+) -> Option<Vec<WasmType>> {
     let max_params = max_params.unwrap_or(MAX_FLAT_PARAMS);
     let mut storage = iter::repeat_n(WasmType::I32, max_params).collect::<Vec<_>>();
     let mut flat = FlatTypes::new(storage.as_mut_slice());
     resolve
-        .push_flat(world, ty, &mut flat)
+        .push_flat_symmetric(world, ty, &mut flat, symmetric)
         .then_some(flat.to_vec())
 }

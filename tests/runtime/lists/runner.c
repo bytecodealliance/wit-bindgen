@@ -66,7 +66,9 @@ void exports_runner_run() {
     runner_string_set(&list1[0], "foo");
     runner_string_set(&list1[1], "bar");
     runner_string_set(&list2[0], "baz");
+    runner_list_string_t lists[2];
     runner_list_list_string_t a;
+    a.ptr = lists;
     a.ptr[0].len = 2;
     a.ptr[0].ptr = list1;
     a.ptr[1].len = 1;

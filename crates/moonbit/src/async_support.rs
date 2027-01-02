@@ -1065,6 +1065,7 @@ impl<'a> InterfaceGenerator<'a> {
                     &mut f,
                     name.clone(),
                     ty,
+                    false,
                 ));
             }
             lower_results.push(f.src.clone());
@@ -2386,6 +2387,7 @@ fn wasm{symbol_name}Reject(
             &mut f,
             address.into(),
             ty,
+            false,
         );
         *async_state = f.async_state;
         (f.src, result)
@@ -2410,6 +2412,7 @@ fn wasm{symbol_name}Reject(
             address.into(),
             value.into(),
             ty,
+            false,
         );
         *async_state = f.async_state;
         f.src

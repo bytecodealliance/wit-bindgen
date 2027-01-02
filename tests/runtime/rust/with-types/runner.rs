@@ -10,6 +10,12 @@
 include!(env!("BINDINGS"));
 
 mod my_types {
+    // handles are pointers in the symmetric ABI
+    #[cfg(target_arch = "wasm32")]
+    type Handle = u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    type Handle = usize;
+
     #[derive(Debug, Clone, Copy)]
     pub struct MyA {
         pub inner: f64,
@@ -19,11 +25,11 @@ mod my_types {
     pub struct MyB;
 
     impl MyB {
-        pub fn take_handle(&self) -> u32 {
+        pub fn take_handle(&self) -> Handle {
             0
         }
 
-        pub fn from_handle(_handle: u32) -> Self {
+        pub fn from_handle(_handle: Handle) -> Self {
             Self
         }
     }

@@ -1,0 +1,23 @@
+[package]
+name = "mini-bindgen"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wit-bindgen-symmetric-rt = { path = "../rust-client", optional = true }
+dummy-rt = { path = "../dummy-rt", optional = true }
+original = { path = "../../guest-rust", optional = true, package = "wit-bindgen" }
+wit-bindgen-rust-macro = { path = "../../guest-rust/macro", optional = true }
+
+[build-dependencies]
+symmetric-link-search = { path = "../link-search" }
+
+[features]
+# no default gives you the original wit-bindgen crate with rt
+default = [ "symmetric", "async" ]
+symmetric = [ "dep:dummy-rt", "dep:wit-bindgen-symmetric-rt", "wit-bindgen-rust-macro/symmetric", "wit-bindgen-symmetric-rt/bitflags" ]
+canonical = [ "original/async-spawn" ]
+async = []
+async-spawn = []
+inter-task-wakeup = ["async"]
+futures-stream = ['async']

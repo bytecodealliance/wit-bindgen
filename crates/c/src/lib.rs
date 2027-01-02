@@ -11,7 +11,8 @@ use wit_bindgen_core::abi::{
 };
 use wit_bindgen_core::{
     AnonymousTypeGenerator, AsyncFilterSet, Direction, Files, InterfaceGenerator as _, Ns,
-    WorldGenerator, dealias, uwrite, uwriteln, wit_parser::*,
+    WorldGenerator, dealias, make_external_component, make_external_symbol, symbol_extensions,
+    uwrite, uwriteln, wit_parser::*,
 };
 use wit_component::StringEncoding;
 
@@ -131,6 +132,11 @@ pub struct Opts {
     #[cfg_attr(feature = "clap", arg(long, default_value_t = false))]
     pub generate_threading_helpers: bool,
 
+    /// Symmetric ABI, this enables to directly link components to each
+    /// other and removes the primary distinction between host and guest.
+    #[cfg_attr(feature = "clap", arg(long, default_value_t = bool::default()))]
+    pub symmetric: bool,
+
     /// Remapping of imported interface names to C include files.
     /// These will be included and no binding code is generated.
     ///
@@ -197,6 +203,9 @@ impl WorldGenerator for C {
             .rename_world
             .clone()
             .unwrap_or_else(|| resolve.worlds[world].name.clone());
+        if self.opts.symmetric {
+            self.sizes = SizeAlign::new_symmetric();
+        }
         self.sizes.fill(resolve, world)?;
         self.world_id = Some(world);
 
@@ -361,20 +370,22 @@ impl WorldGenerator for C {
         let linking_symbol = component_type_object::linking_symbol(&self.world);
         self.c_include("<stdlib.h>");
         let snake = self.world.to_snake_case();
-        uwriteln!(
-            self.src.c_adapters,
-            "\n// Ensure that the *_component_type.o object is linked in"
-        );
-        uwrite!(
-            self.src.c_adapters,
-            "
+        if !self.opts.symmetric {
+            uwriteln!(
+                self.src.c_adapters,
+                "\n// Ensure that the *_component_type.o object is linked in"
+            );
+            uwrite!(
+                self.src.c_adapters,
+                "
                extern void {linking_symbol}(void);
                __attribute__((used))
                void {linking_symbol}_public_use_in_this_compilation_unit(void) {{
                    {linking_symbol}();
                }}
            ",
-        );
+            );
+        }
 
         self.print_intrinsics();
 
@@ -526,6 +537,13 @@ impl WorldGenerator for C {
         for include in self.c_includes.iter() {
             uwriteln!(c_str, "#include {include}");
         }
+        if self.needs_error_context && self.opts.symmetric {
+            // used to lower error-contexts
+            uwriteln!(
+                c_str,
+                "\nextern uint32_t wit_error_context_clone(uint32_t handle);"
+            );
+        }
         c_str.push_str(&self.src.c_defs);
         c_str.push_str(&self.src.c_fns);
 
@@ -571,30 +589,46 @@ impl WorldGenerator for C {
                 void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret);
                 void {snake}_error_context_drop({snake}_error_context_t handle);"
             );
+            // Symmetric components share the implementation of the runtime.
+            let symmetric = self.opts.symmetric;
+            let attr = |name: &str| {
+                if symmetric {
+                    String::new()
+                } else {
+                    format!(
+                        "__attribute__((__import_module__(\"$root\"), __import_name__(\"[error-context-{name}]\")))\n"
+                    )
+                }
+            };
+            let prefix = if symmetric {
+                "wit_error_context"
+            } else {
+                "__error_context"
+            };
             uwriteln!(
                 c_str,
                 r#"
 // Error-context Helper Functions
-__attribute__((__import_module__("$root"), __import_name__("[error-context-new-utf8]")))
-extern uint32_t __error_context_new(uint8_t *ptr, size_t len);
+{new_attr}extern uint32_t {prefix}_new(uint8_t *ptr, size_t len);
 
 {snake}_error_context_t {snake}_error_context_new({snake}_string_t *message) {{
-    return __error_context_new((uint8_t *) message->ptr, message->len);
+    return {prefix}_new((uint8_t *) message->ptr, message->len);
 }}
 
-__attribute__((__import_module__("$root"), __import_name__("[error-context-debug-message-utf8]")))
-extern void __error_context_debug_message(uint32_t handle, {snake}_string_t *ret);
+{message_attr}extern void {prefix}_debug_message(uint32_t handle, {snake}_string_t *ret);
 
 void {snake}_error_context_debug_message({snake}_error_context_t handle, {snake}_string_t *ret) {{
-    __error_context_debug_message(handle, ret);
+    {prefix}_debug_message(handle, ret);
 }}
 
-__attribute__((__import_module__("$root"), __import_name__("[error-context-drop]")))
-extern void __error_context_drop(uint32_t handle);
+{drop_attr}extern void {prefix}_drop(uint32_t handle);
 
 void {snake}_error_context_drop({snake}_error_context_t handle) {{
-    __error_context_drop(handle);
-}}"#
+    {prefix}_drop(handle);
+}}"#,
+                new_attr = attr("new-utf8"),
+                message_attr = attr("debug-message-utf8"),
+                drop_attr = attr("drop"),
             );
         }
 
@@ -790,6 +824,10 @@ impl C {
             Bitcast::I64ToP64 | Bitcast::P64ToI64 => {
                 format!("{op}")
             }
+            // Pointers are wider than 32 bit in the (native) symmetric ABI.
+            Bitcast::I32ToP if self.opts.symmetric => {
+                format!("(uint8_t *) (uintptr_t) {op}")
+            }
             Bitcast::P64ToP | Bitcast::I32ToP | Bitcast::LToP => {
                 format!("(uint8_t *) {op}")
             }
@@ -847,6 +885,17 @@ extern uint32_t {snake}_thread_yield_then_promote(uint32_t thread);
     fn generate_async_helpers(&mut self) {
         let snake = self.world.to_snake_case();
         let shouty = self.world.to_shouty_snake_case();
+        let symmetric = self.opts.symmetric;
+        // Waitables are native pointers (to a stream or future) when
+        // symmetric, handle table indices otherwise.
+        //
+        // Note: this is formatted in advance to avoid `Source` stripping the
+        // space between type and name when `uwriteln!` splits format args.
+        let waitable_param = if symmetric {
+            "uintptr_t waitable"
+        } else {
+            "uint32_t waitable"
+        };
         uwriteln!(
             self.src.h_async,
             "
@@ -883,13 +932,13 @@ typedef enum {snake}_event_code {{
 
 typedef struct {snake}_event {{
     {snake}_event_code_t event;
-    uint32_t waitable;
+    {waitable_param};
     uint32_t code;
 }} {snake}_event_t;
 
 typedef uint32_t {snake}_waitable_set_t;
 {snake}_waitable_set_t {snake}_waitable_set_new(void);
-void {snake}_waitable_join(uint32_t waitable, {snake}_waitable_set_t set);
+void {snake}_waitable_join({waitable_param}, {snake}_waitable_set_t set);
 void {snake}_waitable_set_drop({snake}_waitable_set_t set);
 void {snake}_waitable_set_wait({snake}_waitable_set_t set, {snake}_event_t *event);
 void {snake}_waitable_set_poll({snake}_waitable_set_t set, {snake}_event_t *event);
@@ -914,6 +963,76 @@ void {snake}_context_set_0(void* value);
 void {snake}_thread_yield(void);
             "
         );
+        if symmetric {
+            // The async runtime is provided by `wit_async_support.c`, which
+            // emulates the canonical ABI builtins on top of the executor and
+            // stream implementations of the symmetric runtime.
+            self.c_include("\"wit_async_support.h\"");
+            uwriteln!(
+                self.src.c_async,
+                r#"
+{snake}_subtask_status_t {snake}_subtask_cancel({snake}_subtask_t subtask) {{
+    return wit_subtask_cancel(subtask);
+}}
+
+void {snake}_subtask_drop({snake}_subtask_t subtask) {{
+    wit_subtask_drop(subtask);
+}}
+
+{snake}_waitable_set_t {snake}_waitable_set_new(void) {{
+    return wit_waitable_set_new();
+}}
+
+void {snake}_waitable_join(uintptr_t waitable, {snake}_waitable_set_t set) {{
+    wit_waitable_join(waitable, set);
+}}
+
+void {snake}_waitable_set_drop({snake}_waitable_set_t set) {{
+    wit_waitable_set_drop(set);
+}}
+
+void {snake}_waitable_set_wait({snake}_waitable_set_t set, {snake}_event_t *event) {{
+    uint32_t code;
+    event->event = ({snake}_event_code_t) wit_waitable_set_wait(set, &event->waitable, &code);
+    event->code = code;
+}}
+
+void {snake}_waitable_set_poll({snake}_waitable_set_t set, {snake}_event_t *event) {{
+    uint32_t code;
+    event->event = ({snake}_event_code_t) wit_waitable_set_poll(set, &event->waitable, &code);
+    event->code = code;
+}}
+
+void {snake}_task_cancel(void) {{
+    wit_task_cancel();
+}}
+
+// belongs to this component, unlike the state of `wit_async_support.c`
+static struct wit_backpressure {snake}_backpressure_state;
+
+void {snake}_backpressure_inc(void) {{
+    wit_backpressure_inc(&{snake}_backpressure_state);
+}}
+
+void {snake}_backpressure_dec(void) {{
+    wit_backpressure_dec(&{snake}_backpressure_state);
+}}
+
+void* {snake}_context_get_0(void) {{
+    return wit_task_context_get(0);
+}}
+
+void {snake}_context_set_0(void *value) {{
+    wit_task_context_set(0, value);
+}}
+
+void {snake}_thread_yield(void) {{
+    wit_thread_yield();
+}}
+                "#
+            );
+            return;
+        }
         uwriteln!(
             self.src.c_async,
             r#"
@@ -1321,18 +1440,27 @@ impl C {
         // overridden from some other symbol.
         self.src.c_fns("\n// Canonical ABI intrinsics");
         self.src.c_fns("\n");
-        self.src.c_fns(
-            r#"
-                __attribute__((__weak__, __export_name__("cabi_realloc")))
-                void *cabi_realloc(void *ptr, size_t old_size, size_t align, size_t new_size) {
+        // Symmetric components are plain shared objects which can be linked
+        // together with other generated bindings (each defining this
+        // function), so it must always be weak there.
+        let weak_attr = if self.opts.symmetric {
+            "__attribute__((__weak__))"
+        } else {
+            "#ifdef __wasm32__
+                __attribute__((__weak__, __export_name__(\"cabi_realloc\")))
+                #endif"
+        };
+        self.src.c_fns(&format!(
+            r#"{weak_attr}
+                void *cabi_realloc(void *ptr, size_t old_size, size_t align, size_t new_size) {{
                     (void) old_size;
                     if (new_size == 0) return (void*) align;
                     void *ret = realloc(ptr, new_size);
                     if (!ret) abort();
                     return ret;
-                }
+                }}
             "#,
-        );
+        ));
     }
 }
 
@@ -1457,15 +1585,38 @@ extern void {ns}_{snake}_drop_own({own} handle);
                 Some((_, key)) => self.resolve.name_world_key(key),
                 None => unimplemented!("resource exports from worlds"),
             };
-            format!("[export]{module}")
+            if self.r#gen.opts.symmetric {
+                module
+            } else {
+                format!("[export]{module}")
+            }
         };
 
-        let drop_fn = format!("__wasm_import_{ns}_{snake}_drop");
+        // Symmetric handles are opaque pointers shared between the components
+        // instead of indices into a handle table, and the drop function is a
+        // plain (mangled) symbol instead of a wasm import.
+        let symmetric = self.r#gen.opts.symmetric;
+        let handle_ty = if symmetric { "uint8_t *" } else { "int32_t" };
+        let drop_fn = if symmetric {
+            make_external_symbol(
+                &format!("{}{import_module}", self.symmetric_import_prefix()),
+                &format!("[resource-drop]{name}"),
+                AbiVariant::GuestImport,
+            )
+        } else {
+            format!("__wasm_import_{ns}_{snake}_drop")
+        };
+        let drop_attr = if symmetric {
+            String::new()
+        } else {
+            format!(
+                "__attribute__((__import_module__(\"{import_module}\"), __import_name__(\"[resource-drop]{name}\")))\n"
+            )
+        };
 
         self.src.c_helpers(&format!(
             r#"
-__attribute__((__import_module__("{import_module}"), __import_name__("[resource-drop]{name}")))
-extern void {drop_fn}(int32_t handle);
+{drop_attr}extern void {drop_fn}({handle_ty} handle);
 
 void {ns}_{snake}_drop_own({own} handle) {{
     {drop_fn}(handle.__handle);
@@ -1476,7 +1627,7 @@ void {ns}_{snake}_drop_own({own} handle) {{
         // All resources, whether or not they're imported or exported, have an
         // handle-index-based representation for "own" handles.
         self.src.h_defs(&format!(
-            "\ntypedef struct {own} {{\nint32_t __handle;\n}} {own};\n"
+            "\ntypedef struct {own} {{\n{handle_ty} __handle;\n}} {own};\n"
         ));
 
         if self.in_import {
@@ -1484,7 +1635,7 @@ void {ns}_{snake}_drop_own({own} handle) {{
             // way as owned handles. They're given a unique type, however, to
             // prevent type confusion at runtime in theory.
             self.src.h_defs(&format!(
-                "\ntypedef struct {borrow} {{\nint32_t __handle;\n}} {borrow};\n"
+                "\ntypedef struct {borrow} {{\n{handle_ty} __handle;\n}} {borrow};\n"
             ));
 
             // Explicit borrow dropping is not required if autodrop is enabled.
@@ -1497,10 +1648,18 @@ void {ns}_{snake}_drop_own({own} handle) {{
                     "\nextern void {ns}_{snake}_drop_borrow({borrow} handle);\n"
                 ));
 
+                //
+                // Borrows aren't counted in the symmetric ABI, the handle is
+                // the pointer to the resource and belongs to the caller.
+                let drop_borrow = if symmetric {
+                    "(void) handle;".to_string()
+                } else {
+                    format!("{drop_fn}(handle.__handle);")
+                };
                 self.src.c_helpers(&format!(
                     "
 void {ns}_{snake}_drop_borrow({borrow} handle) {{
-    __wasm_import_{ns}_{snake}_drop(handle.__handle);
+    {drop_borrow}
 }}
                 "
                 ));
@@ -1556,8 +1715,27 @@ void {ns}_{snake}_destructor({ty_name} *rep);
                 "
             ));
 
-            self.src.c_helpers(&format!(
-                r#"
+            if symmetric {
+                // The handle is the pointer to the representation, and other
+                // components call the drop function directly.
+                self.src.c_helpers(&format!(
+                    r#"
+{own} {ns}_{snake}_new({ty_name} *rep) {{
+    return ({own}) {{ (uint8_t *) rep }};
+}}
+
+{ty_name}* {ns}_{snake}_rep({own} handle) {{
+    return ({ty_name}*) handle.__handle;
+}}
+
+void {drop_fn}(uint8_t *handle) {{
+    {ns}_{snake}_destructor(({ty_name}*) handle);
+}}
+                "#
+                ));
+            } else {
+                self.src.c_helpers(&format!(
+                    r#"
 __attribute__(( __import_module__("[export]{module}"), __import_name__("[resource-new]{name}")))
 extern int32_t __wasm_import_{ns}_{snake}_new(int32_t);
 
@@ -1577,7 +1755,8 @@ void __wasm_export_{ns}_{snake}_dtor({ns}_{snake}_t* arg) {{
     {ns}_{snake}_destructor(arg);
 }}
                 "#
-            ));
+                ));
+            }
         }
 
         self.r#gen.resources.insert(
@@ -1780,14 +1959,16 @@ void __wasm_export_{ns}_{snake}_dtor({ns}_{snake}_t* arg) {{
     fn type_future(&mut self, id: TypeId, _name: &str, _ty: &Option<Type>, docs: &Docs) {
         self.src.h_defs("\n");
         self.docs(docs, SourceType::HDefs);
-        self.src.h_defs("\ntypedef uint32_t ");
+        self.src
+            .h_defs(&format!("\ntypedef {} ", self.async_handle_ty()));
         self.print_typedef_target(id);
     }
 
     fn type_stream(&mut self, id: TypeId, _name: &str, _ty: &Option<Type>, docs: &Docs) {
         self.src.h_defs("\n");
         self.docs(docs, SourceType::HDefs);
-        self.src.h_defs("\ntypedef uint32_t ");
+        self.src
+            .h_defs(&format!("\ntypedef {} ", self.async_handle_ty()));
         self.print_typedef_target(id);
     }
 
@@ -1876,12 +2057,14 @@ impl<'a> wit_bindgen_core::AnonymousTypeGenerator<'a> for InterfaceGenerator<'a>
     }
 
     fn anonymous_type_future(&mut self, id: TypeId, _ty: &Option<Type>, _docs: &Docs) {
-        self.src.h_defs("\ntypedef uint32_t ");
+        self.src
+            .h_defs(&format!("\ntypedef {} ", self.async_handle_ty()));
         self.print_typedef_target(id);
     }
 
     fn anonymous_type_stream(&mut self, id: TypeId, _ty: &Option<Type>, _docs: &Docs) {
-        self.src.h_defs("\ntypedef uint32_t ");
+        self.src
+            .h_defs(&format!("\ntypedef {} ", self.async_handle_ty()));
         self.print_typedef_target(id);
     }
 
@@ -2115,17 +2298,122 @@ impl InterfaceGenerator<'_> {
         self.r#gen.dtor_funcs.insert(id, format!("{prefix}_free"));
     }
 
-    fn free(&mut self, ty: &Type, expr: &str) {
-        match ty {
-            Type::Id(id) => {
-                if let Some(dtor) = self.r#gen.dtor_funcs.get(&id) {
-                    self.src.c_helpers(&format!("{dtor}({expr});\n"));
+    /// Statements dropping all handles owned by the value `expr` of type `ty`,
+    /// which the `_free` functions don't do.
+    fn drop_handles(&mut self, ty: &Type, expr: &str, depth: usize) -> String {
+        let Type::Id(id) = ty else {
+            return String::new();
+        };
+        let resolve = self.resolve;
+        let mut fields = Vec::new();
+        let each = |this: &mut Self, len: String, types: Vec<(&Type, String)>| {
+            let body = types
+                .iter()
+                .map(|(ty, elem)| this.drop_handles(ty, elem, depth + 1))
+                .collect::<String>();
+            if body.is_empty() {
+                body
+            } else {
+                format!("for (size_t i{depth} = 0; i{depth} < {len}; i{depth}++) {{\n{body}}}\n")
+            }
+        };
+        match &resolve.types[*id].kind {
+            TypeDefKind::Type(t) => return self.drop_handles(t, expr, depth),
+            TypeDefKind::Handle(Handle::Own(resource)) => {
+                let resource = dealias(resolve, *resource);
+                let drop_fn = &self.r#gen.resources[&resource].drop_fn;
+                return format!("{drop_fn}({expr}.__handle);\n");
+            }
+            TypeDefKind::Future(_) | TypeDefKind::Stream(_) => {
+                let name = self.r#gen.type_name(ty);
+                let name = name.strip_suffix("_t").unwrap();
+                return format!("{name}_drop_readable({expr});\n");
+            }
+            TypeDefKind::List(t) => {
+                let elem = format!("{expr}.ptr[i{depth}]");
+                return each(self, format!("{expr}.len"), vec![(t, elem)]);
+            }
+            TypeDefKind::FixedLengthList(t, size) => {
+                let elem = format!("{expr}.elems[i{depth}]");
+                return each(self, size.to_string(), vec![(t, elem)]);
+            }
+            TypeDefKind::Map(key, value) => {
+                let entry = format!("{expr}.ptr[i{depth}]");
+                let types = vec![
+                    (key, format!("{entry}.key")),
+                    (value, format!("{entry}.value")),
+                ];
+                return each(self, format!("{expr}.len"), types);
+            }
+            // (condition, type, value)
+            TypeDefKind::Record(r) => {
+                for f in r.fields.iter() {
+                    let field = format!("{expr}.{}", to_c_ident(&f.name));
+                    fields.push((None, &f.ty, field));
                 }
             }
+            TypeDefKind::Tuple(t) => {
+                for (i, ty) in t.types.iter().enumerate() {
+                    fields.push((None, ty, format!("{expr}.f{i}")));
+                }
+            }
+            TypeDefKind::Option(t) => {
+                let is_some = format!("{expr}.is_some");
+                fields.push((Some(is_some), t, format!("{expr}.val")));
+            }
+            TypeDefKind::Result(r) => {
+                if let Some(ok) = &r.ok {
+                    let is_ok = format!("!{expr}.is_err");
+                    fields.push((Some(is_ok), ok, format!("{expr}.val.ok")));
+                }
+                if let Some(err) = &r.err {
+                    let is_err = format!("{expr}.is_err");
+                    fields.push((Some(is_err), err, format!("{expr}.val.err")));
+                }
+            }
+            TypeDefKind::Variant(v) => {
+                for (i, case) in v.cases.iter().enumerate() {
+                    if let Some(ty) = &case.ty {
+                        let is_case = format!("{expr}.tag == {i}");
+                        let val = format!("{expr}.val.{}", to_c_ident(&case.name));
+                        fields.push((Some(is_case), ty, val));
+                    }
+                }
+            }
+            TypeDefKind::Flags(_)
+            | TypeDefKind::Enum(_)
+            | TypeDefKind::Resource
+            | TypeDefKind::Handle(Handle::Borrow(_)) => {}
+            TypeDefKind::Unknown => unreachable!(),
+        }
+        let mut result = String::new();
+        for (condition, ty, expr) in fields {
+            let body = self.drop_handles(ty, &expr, depth);
+            match condition {
+                Some(condition) if !body.is_empty() => {
+                    result.push_str(&format!("if ({condition}) {{\n{body}}}\n"));
+                }
+                _ => result.push_str(&body),
+            }
+        }
+        result
+    }
+
+    fn free(&mut self, ty: &Type, expr: &str) {
+        let statement = self.free_statement(ty, expr);
+        self.src.c_helpers(&statement);
+    }
+
+    /// Statement (if any) releasing the memory of the value at the address `expr`
+    fn free_statement(&self, ty: &Type, expr: &str) -> String {
+        match ty {
+            Type::Id(id) => match self.r#gen.dtor_funcs.get(&id) {
+                Some(dtor) => format!("{dtor}({expr});\n"),
+                None => String::new(),
+            },
             Type::String => {
                 let snake = self.r#gen.world.to_snake_case();
-                self.src
-                    .c_helpers(&format!("{snake}_string_free({expr});\n"));
+                format!("{snake}_string_free({expr});\n")
             }
             Type::Bool
             | Type::U8
@@ -2138,13 +2426,80 @@ impl InterfaceGenerator<'_> {
             | Type::S64
             | Type::F32
             | Type::F64
-            | Type::Char => {}
+            | Type::Char => String::new(),
             Type::ErrorContext => {
                 let snake = self.r#gen.world.to_snake_case();
-                self.src
-                    .c_helpers(&format!("{snake}_error_context_drop(*{expr});\n"));
+                format!("{snake}_error_context_drop(*{expr});\n")
             }
         }
+    }
+
+    fn wasm_signature(&self, variant: AbiVariant, func: &Function) -> WasmSignature {
+        let world = self.r#gen.world_id.unwrap();
+        if self.r#gen.opts.symmetric {
+            self.resolve
+                .wasm_signature_symmetric(world, variant, func, true)
+        } else {
+            self.resolve.wasm_signature(world, variant, func)
+        }
+    }
+
+    /// C type of future/stream handles and waitables: indices into the
+    /// handle table of the canonical ABI, but plain pointers when symmetric.
+    fn async_handle_ty(&self) -> &'static str {
+        if self.r#gen.opts.symmetric {
+            "uintptr_t"
+        } else {
+            "uint32_t"
+        }
+    }
+
+    /// Symbols of imports and exports are identical in the symmetric ABI, so
+    /// imports need a prefix if the same interface is exported as well (as in
+    /// Rust and C++).
+    fn symmetric_import_prefix(&self) -> &'static str {
+        if self.r#gen.opts.symmetric
+            && self.in_import
+            && let Some((_, key)) = self.interface
+            && let Some(world) = self.r#gen.world_id
+            // compare names, `generate_nominal_type_ids` gives the exported
+            // interface a different id
+            && let name = self.resolve.name_world_key(key)
+            && self.resolve.worlds[world]
+                .exports
+                .keys()
+                .any(|key| self.resolve.name_world_key(key) == name)
+        {
+            "imp_"
+        } else {
+            ""
+        }
+    }
+
+    fn abi_symbol(&self, interface_id: Option<&WorldKey>, func: &Function) -> String {
+        let mut name = String::from(self.symmetric_import_prefix());
+        match interface_id {
+            Some(id) => name.push_str(&self.resolve.name_world_key(id)),
+            // functions of the world have no module name in the symmetric ABI
+            None if self.r#gen.opts.symmetric => {}
+            None => {
+                name.push_str(&self.r#gen.world);
+            }
+        }
+        let mut symbol = make_external_symbol(
+            &name,
+            &func.name,
+            if self.in_import || self.r#gen.opts.symmetric {
+                AbiVariant::GuestImport
+            } else {
+                AbiVariant::GuestExport
+            },
+        );
+        if self.r#gen.opts.symmetric {
+            // async functions carry a suffix in the symmetric ABI (as in Rust and C++)
+            symbol.push_str(symbol_extensions(func));
+        }
+        symbol
     }
 
     fn c_func_name(&self, interface_id: Option<&WorldKey>, func: &Function) -> String {
@@ -2169,30 +2524,32 @@ impl InterfaceGenerator<'_> {
         }
 
         self.docs(&func.docs, SourceType::HFns);
+        let symmetric = self.r#gen.opts.symmetric;
         let (variant, import_prefix) = if async_ {
             (AbiVariant::GuestImportAsync, "[async-lower]")
         } else {
             (AbiVariant::GuestImport, "")
         };
-        let world = self.r#gen.world_id.unwrap();
-        let sig = self.resolve.wasm_signature(world, variant, func);
+        let sig = self.wasm_signature(variant, func);
 
         self.src.c_fns("\n");
 
         // In the private C file, print a function declaration which is the
         // actual wasm import that we'll be calling, and this has the raw wasm
         // signature.
-        uwriteln!(
-            self.src.c_fns,
-            "__attribute__((__import_module__(\"{}\"), __import_name__(\"{import_prefix}{}\")))",
-            match interface_name {
-                Some(name) => self.resolve.name_world_key(name),
-                None => "$root".to_string(),
-            },
-            func.name
-        );
-        let name = self.c_func_name(interface_name, func);
-        let import_name = self.r#gen.names.tmp(&format!("__wasm_import_{name}",));
+        if !symmetric {
+            uwriteln!(
+                self.src.c_fns,
+                "__attribute__((__import_module__(\"{}\"), __import_name__(\"{import_prefix}{}\")))",
+                match interface_name {
+                    Some(name) => self.resolve.name_world_key(name),
+                    None => "$root".to_string(),
+                },
+                func.name
+            );
+        }
+        let import_name = self.abi_symbol(interface_name, func);
+        //let import_name = self.r#gen.names.tmp(&format!("{name}",));
         self.src.c_fns("extern ");
         match sig.results.len() {
             0 => self.src.c_fns("void"),
@@ -2258,6 +2615,7 @@ impl InterfaceGenerator<'_> {
             }
         }
 
+        let symmetric = self.r#gen.opts.symmetric;
         let mut f = FunctionBindgen::new(self, c_sig, &import_name);
         for (pointer, param) in f.sig.params.iter() {
             if *pointer {
@@ -2274,7 +2632,11 @@ impl InterfaceGenerator<'_> {
             f.r#gen.resolve,
             f.r#gen.r#gen.world_id.unwrap(),
             AbiVariant::GuestImport,
-            LiftLower::LowerArgsLiftResults,
+            if symmetric {
+                LiftLower::Symmetric
+            } else {
+                LiftLower::LowerArgsLiftResults
+            },
             func,
             &mut f,
             false,
@@ -2308,6 +2670,7 @@ impl InterfaceGenerator<'_> {
         wasm_sig: &WasmSignature,
         import_name: &str,
     ) {
+        let symmetric = self.r#gen.opts.symmetric;
         let mut params = Vec::new();
         if wasm_sig.indirect_params {
             params.push(format!("(uint8_t*) {}", c_sig.params[0].1));
@@ -2321,6 +2684,7 @@ impl InterfaceGenerator<'_> {
                     &mut f,
                     param.clone(),
                     ty,
+                    symmetric,
                 ));
             }
             f.r#gen.src.c_adapters.push_str(&f.src);
@@ -2328,11 +2692,21 @@ impl InterfaceGenerator<'_> {
         if func.result.is_some() {
             params.push(format!("(uint8_t*) {}", c_sig.params.last().unwrap().1));
         }
-        uwriteln!(
-            self.src.c_adapters,
-            "return {import_name}({});",
-            params.join(", "),
-        );
+        if symmetric {
+            // The callee returns a pointer to an event subscription which
+            // fires once the call has completed, or NULL if it already has.
+            uwriteln!(
+                self.src.c_adapters,
+                "return wit_subtask_status({import_name}({}));",
+                params.join(", "),
+            );
+        } else {
+            uwriteln!(
+                self.src.c_adapters,
+                "return {import_name}({});",
+                params.join(", "),
+            );
+        }
     }
 
     fn export(&mut self, func: &Function, interface_name: Option<&WorldKey>) {
@@ -2342,6 +2716,7 @@ impl InterfaceGenerator<'_> {
             .async_
             .is_async(self.resolve, interface_name, func, false);
 
+        let symmetric = self.r#gen.opts.symmetric;
         let (variant, prefix) = if async_ {
             self.r#gen.needs_async = true;
             (AbiVariant::GuestExportAsync, "[async-lift]")
@@ -2349,9 +2724,7 @@ impl InterfaceGenerator<'_> {
             (AbiVariant::GuestExport, "")
         };
 
-        let sig = self
-            .resolve
-            .wasm_signature(self.r#gen.world_id.unwrap(), variant, func);
+        let sig = self.wasm_signature(variant, func);
 
         self.src.c_fns("\n");
 
@@ -2361,18 +2734,47 @@ impl InterfaceGenerator<'_> {
         // Print the actual header for this function into the header file, and
         // it's what we'll be calling.
         let h_sig = self.print_sig(interface_name, func, &sig, async_);
+        // The name users define (and call for `_callback`/`_return`), as
+        // opposed to the name of the raw ABI function generated below.
+        let user_facing_name = h_sig.name.clone();
 
         // Generate, in the C source file, the raw wasm signature that has the
         // canonical ABI.
-        uwriteln!(
-            self.src.c_adapters,
-            "\n__attribute__((__export_name__(\"{prefix}{export_name}\")))"
-        );
-        let name = self.c_func_name(interface_name, func);
-        let import_name = self.r#gen.names.tmp(&format!("__wasm_export_{name}"));
+        if !symmetric {
+            uwriteln!(
+                self.src.c_adapters,
+                "\n__attribute__((__export_name__(\"{prefix}{export_name}\")))"
+            );
+        }
+        let mut import_name = if let Some(module) = core_module_name {
+            make_external_symbol(
+                &module,
+                &func.name,
+                if symmetric {
+                    AbiVariant::GuestImport
+                } else {
+                    AbiVariant::GuestExport
+                },
+            )
+        } else {
+            make_external_component(&export_name)
+        };
+        if symmetric {
+            // async functions carry a suffix in the symmetric ABI (as in Rust and C++)
+            import_name.push_str(symbol_extensions(func));
+        }
+        //        self.abi_symbol(interface_name, func);
+        //let import_name = self.r#gen.names.tmp(&format!("__wasm_export_{name}"));
 
+        let adapter_start = self.src.c_adapters.len();
         let mut f = FunctionBindgen::new(self, h_sig, &import_name);
+        // An async function implemented synchronously (`--sync`) still has the
+        // symbol of an async function, so it must return the (absent) event
+        // subscription the caller waits for.
+        let sync_impl_of_async =
+            symmetric && !async_ && sig.results.is_empty() && !symbol_extensions(func).is_empty();
         match sig.results.len() {
+            0 if sync_impl_of_async => f.r#gen.src.c_adapters("uint8_t *"),
             0 => f.r#gen.src.c_adapters("void"),
             1 => f.r#gen.src.c_adapters(wasm_type(sig.results[0])),
             _ => unimplemented!("multi-value return not supported"),
@@ -2388,6 +2790,11 @@ impl InterfaceGenerator<'_> {
             uwrite!(f.r#gen.src.c_adapters, "{} {}", wasm_type(*param), name);
             f.params.push(name);
         }
+        if symmetric && async_ && func.result.is_some() {
+            // The caller passes the location where the result of the task
+            // needs to be written to (by `_return`) as last parameter.
+            f.async_export_retptr = f.params.last().cloned();
+        }
         if sig.params.len() == 0 {
             f.r#gen.src.c_adapters("void");
         }
@@ -2398,7 +2805,11 @@ impl InterfaceGenerator<'_> {
             f.r#gen.resolve,
             f.r#gen.r#gen.world_id.unwrap(),
             variant,
-            LiftLower::LiftArgsLowerResults,
+            if symmetric {
+                LiftLower::Symmetric
+            } else {
+                LiftLower::LiftArgsLowerResults
+            },
             func,
             &mut f,
             async_,
@@ -2406,9 +2817,17 @@ impl InterfaceGenerator<'_> {
         let FunctionBindgen {
             src,
             deferred_task_return,
+            queued_call,
             ..
         } = f;
         self.src.c_adapters(&src);
+        self.src
+            .c_adapters
+            .as_mut_string()
+            .insert_str(adapter_start, &queued_call);
+        if sync_impl_of_async {
+            self.src.c_adapters("return NULL;\n");
+        }
         self.src.c_adapters("}\n");
 
         if async_ {
@@ -2436,40 +2855,72 @@ impl InterfaceGenerator<'_> {
                 .collect::<Vec<_>>()
                 .join(", ");
             let task_return_body = task_return_body.as_mut_string();
+            // `_callback` and `_return` are what users interact with, so they
+            // are named after the user facing function. The raw ABI function
+            // name is only used for symbols and wasm imports/exports.
+            let fn_name = &user_facing_name;
             uwriteln!(
                 self.src.h_fns,
-                "{snake}_callback_code_t {name}_callback({snake}_event_t *event);",
+                "{snake}_callback_code_t {fn_name}_callback({snake}_event_t *event);",
             );
-            uwriteln!(self.src.h_helpers, "void {name}_return({return_ty});");
+            uwriteln!(self.src.h_helpers, "void {fn_name}_return({return_ty});");
             let import_module = match interface_name {
                 Some(name) => self.resolve.name_world_key(name),
                 None => "$root".to_string(),
             };
-            uwriteln!(
-                self.src.c_helpers,
-                r#"
-__attribute__((__export_name__("[callback]{prefix}{export_name}")))
-uint32_t {import_name}_callback(uint32_t event_raw, uint32_t waitable, uint32_t code) {{
+            if symmetric {
+                // Both the callback and `_return` run in the context of the
+                // task which is currently being executed, `_return` writes
+                // the result to the location provided by the caller and
+                // reports completion of the call.
+                uwriteln!(
+                    self.src.c_fns,
+                    r#"
+static uint32_t __{import_name}_callback_adapter(uint32_t event_raw, uintptr_t waitable, uint32_t code) {{
     {snake}_event_t event;
     event.event = ({snake}_event_code_t) event_raw;
     event.waitable = waitable;
     event.code = code;
-    return {name}_callback(&event);
+    return {fn_name}_callback(&event);
+}}
+                    "#
+                );
+                uwriteln!(
+                    self.src.c_helpers,
+                    r#"
+void {fn_name}_return({return_ty}) {{
+    {task_return_body}
+    wit_task_return();
+}}
+                    "#
+                );
+            } else {
+                uwriteln!(
+                    self.src.c_helpers,
+                    r#"
+__attribute__((__export_name__("[callback]{prefix}{export_name}")))
+uint32_t __{import_name}_callback_adapter(uint32_t event_raw, uint32_t waitable, uint32_t code) {{
+    {snake}_event_t event;
+    event.event = ({snake}_event_code_t) event_raw;
+    event.waitable = waitable;
+    event.code = code;
+    return {fn_name}_callback(&event);
 }}
 
 __attribute__((__import_module__("[export]{import_module}"), __import_name__("{task_return_name}")))
-void {import_name}__task_return({task_return_param_tys});
+void __{import_name}__task_return({task_return_param_tys});
 
-void {name}_return({return_ty}) {{
+void {fn_name}_return({return_ty}) {{
     {task_return_body}
-    {import_name}__task_return({task_return_param_exprs});
+    __{import_name}__task_return({task_return_param_exprs});
 }}
-                "#
-            );
-        } else if abi::guest_export_needs_post_return(self.resolve, func) {
+                    "#
+                );
+            }
+        } else if abi::guest_export_needs_post_return(self.resolve, func) && !symmetric {
             uwriteln!(
                 self.src.c_fns,
-                "__attribute__((__weak__, __export_name__(\"cabi_post_{export_name}\")))"
+                "#ifdef __wasm32__\n__attribute__((__weak__, __export_name__(\"cabi_post_{export_name}\")))\n#endif"
             );
             uwrite!(self.src.c_fns, "void {import_name}_post_return(");
 
@@ -2952,10 +3403,11 @@ void {name}_return({return_ty}) {{
         // TODO: this is a hack around space-stripping in `source.rs`, ideally
         // wouldn't be necessary.
         let empty = "";
+        let handle_ty = self.async_handle_ty();
         uwriteln!(
             self.src.h_helpers,
             r#"
-typedef uint32_t {name}_writer_t;
+typedef {handle_ty} {name}_writer_t;
 
 {ty} {name}_new({name}_writer_t *writer);
 {snake}_waitable_status_t {name}_read({ty} reader{read_arg_ty});
@@ -2966,6 +3418,10 @@ void {name}_drop_readable({ty} reader);{empty}
 void {name}_drop_writable({name}_writer_t writer);
             "#,
         );
+        if self.r#gen.opts.symmetric {
+            self.generate_symmetric_future_or_stream(payload_for, &name, &ty, payload_type);
+            return;
+        }
         uwriteln!(
             self.src.c_helpers,
             r#"
@@ -3018,6 +3474,123 @@ void {name}_drop_writable({name}_writer_t writer) {{
     }
 }
 
+impl InterfaceGenerator<'_> {
+    /// Futures and streams of symmetric components are implemented by
+    /// `wit_async_support.c` on top of the stream object of the symmetric
+    /// runtime, there are no per-type intrinsics. All it needs to know about
+    /// the payload is how large an element is and how to take ownership of
+    /// the data it points to.
+    fn generate_symmetric_future_or_stream(
+        &mut self,
+        payload_for: PayloadFor,
+        name: &str,
+        ty: &str,
+        payload_type: Option<&Type>,
+    ) {
+        let snake = self.r#gen.world.to_snake_case();
+        let is_future = matches!(payload_for, PayloadFor::Future);
+        let elem_size = match payload_type {
+            Some(payload) => format!("sizeof({})", self.r#gen.type_name(payload)),
+            None => "0".to_string(),
+        };
+        let (read_arg_ty, read_args, write_arg_ty, write_args) = match (payload_for, payload_type) {
+            (PayloadFor::Future, None) => ("".to_string(), "NULL, 1", "".to_string(), "NULL, 1"),
+            (PayloadFor::Stream, None) => (
+                ", size_t amt".to_string(),
+                "NULL, amt",
+                ", size_t amt".to_string(),
+                "NULL, amt",
+            ),
+            (PayloadFor::Future, Some(payload)) => {
+                let payload = self.r#gen.type_name(payload);
+                (
+                    format!(", {payload} *buf"),
+                    "buf, 1",
+                    format!(", const {payload} *buf"),
+                    "buf, 1",
+                )
+            }
+            (PayloadFor::Stream, Some(payload)) => {
+                let payload = self.r#gen.type_name(payload);
+                (
+                    format!(", {payload} *buf, size_t amt"),
+                    "buf, amt",
+                    format!(", const {payload} *buf, size_t amt"),
+                    "buf, amt",
+                )
+            }
+        };
+        // Reader and writer must not share memory, so strings are copied when
+        // written (the copy belongs to the reader if it is transferred, otherwise
+        // it is freed again). Other payloads containing pointers are not.
+        let (own_fn, disown_fn, own_def) = if matches!(payload_type, Some(Type::String)) {
+            let string_ty = self.r#gen.type_name(&Type::String);
+            let char_ty = self.r#gen.char_type();
+            self.r#gen.c_include("<string.h>");
+            (
+                format!("{name}__own"),
+                format!("{name}__disown"),
+                format!(
+                    r#"
+static void {name}__own(void *elems, size_t count) {{
+    {string_ty} *strings = ({string_ty} *) elems;
+    for (size_t i = 0; i < count; i++) {{
+        if (strings[i].len == 0) continue;
+        {char_ty} *copy = ({char_ty} *) malloc(strings[i].len * sizeof({char_ty}));
+        memcpy(copy, strings[i].ptr, strings[i].len * sizeof({char_ty}));
+        strings[i].ptr = copy;
+    }}
+}}
+
+static void {name}__disown(void *elems, size_t count) {{
+    {string_ty} *strings = ({string_ty} *) elems;
+    for (size_t i = 0; i < count; i++) {{
+        if (strings[i].len != 0) free(strings[i].ptr);
+    }}
+}}
+"#
+                ),
+            )
+        } else {
+            ("NULL".to_string(), "NULL".to_string(), String::new())
+        };
+        let empty = "";
+        uwriteln!(
+            self.src.c_helpers,
+            r#"{own_def}
+{ty} {name}_new({name}_writer_t *writer) {{
+    return wit_stream_new(writer);
+}}
+
+{snake}_waitable_status_t {name}_read({ty} reader{read_arg_ty}) {{
+    return wit_stream_read(reader, {read_args}, {elem_size}, {is_future});
+}}
+
+{snake}_waitable_status_t {name}_write({name}_writer_t writer{write_arg_ty}) {{
+    return wit_stream_write(writer, {write_args}, {elem_size}, {is_future}, {own_fn}, {disown_fn});
+}}
+
+{snake}_waitable_status_t {name}_cancel_read({ty} reader){empty} {{
+    return wit_stream_cancel_read(reader);
+}}
+
+{snake}_waitable_status_t {name}_cancel_write({name}_writer_t writer) {{
+    return wit_stream_cancel_write(writer);
+}}
+
+void {name}_drop_readable({ty} reader){empty} {{
+    wit_stream_drop_readable(reader);
+}}
+
+void {name}_drop_writable({name}_writer_t writer) {{
+    wit_stream_drop_writable(writer);
+}}
+            "#,
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
 enum PayloadFor {
     Future,
     Stream,
@@ -3051,6 +3624,14 @@ struct FunctionBindgen<'a, 'b> {
     /// instruction. For some more information see the documentation on
     /// `DeferredTaskReturn`.
     deferred_task_return: DeferredTaskReturn,
+
+    /// For symmetric async exports with a result: the name of the (wasm)
+    /// parameter holding the location the caller wants the result written to.
+    async_export_retptr: Option<String>,
+
+    /// For symmetric async exports: functions to start or cancel a call which
+    /// was delayed by backpressure, to be emitted before the export.
+    queued_call: String,
 
     /// Borrows observed during lifting an export, that will need to be dropped when the guest
     /// function exits.
@@ -3133,7 +3714,137 @@ impl<'a, 'b> FunctionBindgen<'a, 'b> {
             borrow_decls: Default::default(),
             borrows: Vec::new(),
             deferred_task_return: DeferredTaskReturn::None,
+            async_export_retptr: None,
+            queued_call: String::new(),
         }
+    }
+
+    fn symmetric(&self) -> bool {
+        self.r#gen.r#gen.opts.symmetric
+    }
+
+    /// Symmetric async exports: while backpressure is active the (already
+    /// lifted) arguments are stored, and the function is called once
+    /// backpressure is released.
+    fn queue_call_under_backpressure(
+        &mut self,
+        func: &Function,
+        operands: &[String],
+        retptr: &str,
+    ) {
+        let snake = self.r#gen.r#gen.world.to_snake_case();
+        let symbol = self.func_to_call;
+        let user_function = self.sig.name.clone();
+        let args_ty = format!("struct __{symbol}_queued_args");
+
+        let mut fields = String::new();
+        let mut store = String::new();
+        let mut call = Vec::new();
+        let mut release = String::new();
+        for (i, (op, (byref, _))) in operands.iter().zip(&self.sig.params).enumerate() {
+            let ty = &func.params[i].ty;
+            let field = format!("args->arg{i}");
+            uwriteln!(fields, "{} arg{i};", self.r#gen.r#gen.type_name(ty));
+            uwriteln!(store, "{field} = {op};");
+            // the same conventions as for the direct call
+            let is_option = matches!(
+                ty,
+                Type::Id(id) if matches!(self.r#gen.resolve.types[*id].kind, TypeDefKind::Option(_))
+            );
+            call.push(if *byref {
+                format!("&{field}")
+            } else if is_option {
+                format!("{field}.is_some ? &({field}.val) : NULL")
+            } else {
+                field.clone()
+            });
+            // these functions don't exist without helpers
+            if !self.r#gen.r#gen.opts.no_helpers {
+                release.push_str(&self.r#gen.drop_handles(ty, &field, 0));
+                release.push_str(&self.r#gen.free_statement(ty, &format!("&{field}")));
+            }
+        }
+        let call = call.join(", ");
+        let (cast, free_args) = if operands.is_empty() {
+            ("(void) data;".to_string(), "")
+        } else {
+            uwriteln!(self.queued_call, "\n{args_ty} {{\n{fields}}};");
+            (
+                format!("{args_ty} *args = ({args_ty} *) data;"),
+                "free(args);\n",
+            )
+        };
+        uwriteln!(
+            self.queued_call,
+            "
+static uint32_t __{symbol}_start_queued(void *data) {{
+  {cast}
+  {snake}_callback_code_t ret = {user_function}({call});
+  {free_args}return ret;
+}}
+
+static void __{symbol}_cancel_queued(void *data) {{
+  {cast}
+  {release}{free_args}}}
+"
+        );
+
+        let state = format!("{snake}_backpressure_state");
+        uwriteln!(self.src, "if (wit_backpressure_active(&{state})) {{");
+        let args = if operands.is_empty() {
+            "NULL"
+        } else {
+            uwriteln!(
+                self.src,
+                "{args_ty} *args = ({args_ty} *) malloc(sizeof({args_ty}));"
+            );
+            uwriteln!(self.src, "if (!args) abort();");
+            self.src.push_str(&store);
+            "args"
+        };
+        uwriteln!(
+            self.src,
+            "return wit_backpressure_queue(&{state}, {args}, {retptr}, __{symbol}_start_queued, \
+             __{symbol}_cancel_queued, __{symbol}_callback_adapter);
+            }}"
+        );
+    }
+
+    /// Whether strings and lists are about to be written to the caller's
+    /// result location by `_return` of a symmetric async export.
+    ///
+    /// The caller takes ownership of that data, but (as with `task.return`
+    /// which copies) the callee keeps ownership of what it passes to
+    /// `_return`, so a copy has to be made.
+    fn copy_lowered_data(&self) -> bool {
+        self.symmetric()
+            && matches!(
+                self.deferred_task_return,
+                DeferredTaskReturn::Generating { .. }
+            )
+    }
+
+    /// Whether what is lifted from the arguments of an export has to be
+    /// copied: the caller of a symmetric call keeps ownership of them, but
+    /// exports own what they receive.
+    fn copy_arguments(&self) -> bool {
+        self.symmetric() && !self.r#gen.in_import
+    }
+
+    /// Declares `tmp` as copy of the `len` elements of `elem_ty` at `ptr`
+    /// (allocated by `malloc`, so users can `free` it) and returns its name.
+    fn copy_data(&mut self, ptr: &str, len: &str, elem_ty: &str) -> String {
+        let tmp = self.locals.tmp("copy");
+        uwriteln!(
+            self.src,
+            "{elem_ty} *{tmp} = NULL;
+            if (({len}) > 0) {{
+                {tmp} = ({elem_ty}*) malloc(({len}) * sizeof({elem_ty}));
+                memcpy({tmp}, ({ptr}), ({len}) * sizeof({elem_ty}));
+            }}"
+        );
+        self.r#gen.r#gen.c_include("<string.h>");
+        tmp
     }
 
     fn store_op(&mut self, op: &str, loc: &str) {
@@ -3226,6 +3937,18 @@ impl Bindgen for FunctionBindgen<'_, '_> {
     fn return_pointer(&mut self, size: ArchitectureSize, align: Alignment) -> String {
         let ptr = self.locals.tmp("ptr");
 
+        if self.symmetric()
+            && matches!(
+                self.deferred_task_return,
+                DeferredTaskReturn::Generating { .. }
+            )
+        {
+            // The body of `_return` of a symmetric async export writes the
+            // result to the location the caller provided for the current task.
+            uwriteln!(self.src, "uint8_t *{ptr} = wit_task_retptr();");
+            return ptr;
+        }
+
         // Use a stack-based return area for imports, because exports need
         // their return area to be live until the post-return call.
         if self.r#gen.in_import {
@@ -3247,6 +3970,10 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
     fn is_list_canonical(&self, resolve: &Resolve, ty: &Type) -> bool {
         resolve.all_bits_valid(ty)
+    }
+
+    fn symmetric_deferred_task_return(&self) -> bool {
+        self.symmetric()
     }
 
     fn emit(
@@ -3375,7 +4102,10 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                     results.push(format!("({name}) {{ {op} }}"));
 
                     if let Handle::Borrow(id) = handle {
-                        if !self.r#gen.in_import && self.r#gen.autodrop_enabled() {
+                        if !self.r#gen.in_import
+                            && self.r#gen.autodrop_enabled()
+                            && !self.symmetric()
+                        {
                             // Here we've received a borrow of an imported resource, which is the
                             // kind we'll need to drop when the exported function is returning.
                             let ty = dealias(self.r#gen.resolve, *id);
@@ -3685,6 +4415,20 @@ impl Bindgen for FunctionBindgen<'_, '_> {
             Instruction::EnumLower { .. } => results.push(format!("(int32_t) {}", operands[0])),
             Instruction::EnumLift { .. } => results.push(operands.pop().unwrap()),
 
+            Instruction::ListCanonLower { element, .. } if self.copy_lowered_data() => {
+                let elem_name = self.r#gen.r#gen.type_name(element);
+                let len = format!("({}).len", operands[0]);
+                let copy = self.copy_data(&format!("({}).ptr", operands[0]), &len, &elem_name);
+                results.push(format!("(uint8_t *) {copy}"));
+                results.push(len);
+            }
+            Instruction::StringLower { .. } if self.copy_lowered_data() => {
+                let char_ty = self.r#gen.r#gen.char_type();
+                let len = format!("({}).len", operands[0]);
+                let copy = self.copy_data(&format!("({}).ptr", operands[0]), &len, char_ty);
+                results.push(format!("(uint8_t *) {copy}"));
+                results.push(len);
+            }
             Instruction::ListCanonLower { .. } | Instruction::StringLower { .. } => {
                 results.push(format!("(uint8_t *) ({}).ptr", operands[0]));
                 results.push(format!("({}).len", operands[0]));
@@ -3694,26 +4438,65 @@ impl Bindgen for FunctionBindgen<'_, '_> {
 
                 let list_name = self.r#gen.r#gen.type_name(&Type::Id(*ty));
                 let elem_name = self.r#gen.r#gen.type_name(element);
-                results.push(format!(
-                    "({}) {{ ({}*)({}), ({}) }}",
-                    list_name, elem_name, operands[0], operands[1]
-                ));
+                if self.copy_arguments() {
+                    let copy = self.copy_data(&operands[0], &operands[1], &elem_name);
+                    results.push(format!("({list_name}) {{ {copy}, ({}) }}", operands[1]));
+                } else {
+                    results.push(format!(
+                        "({}) {{ ({}*)({}), ({}) }}",
+                        list_name, elem_name, operands[0], operands[1]
+                    ));
+                }
             }
             Instruction::StringLift { .. } => {
                 let list_name = self.r#gen.r#gen.type_name(&Type::String);
-                results.push(format!(
-                    "({}) {{ ({}*)({}), ({}) }}",
-                    list_name,
-                    self.r#gen.r#gen.char_type(),
-                    operands[0],
-                    operands[1]
-                ));
+                let char_ty = self.r#gen.r#gen.char_type();
+                if self.copy_arguments() {
+                    let copy = self.copy_data(&operands[0], &operands[1], char_ty);
+                    results.push(format!("({list_name}) {{ {copy}, ({}) }}", operands[1]));
+                } else {
+                    results.push(format!(
+                        "({}) {{ ({}*)({}), ({}) }}",
+                        list_name, char_ty, operands[0], operands[1]
+                    ));
+                }
             }
 
             Instruction::ListLower { .. } => {
                 let _body = self.blocks.pop().unwrap();
                 results.push(format!("(uint8_t *) ({}).ptr", operands[0]));
                 results.push(format!("({}).len", operands[0]));
+            }
+
+            Instruction::ListLift { element, ty, .. } if self.copy_arguments() => {
+                self.assert_no_droppable_borrows("list", &Type::Id(*ty));
+
+                // Copy the list while lifting each element, which copies
+                // what the elements refer to.
+                let (body, body_results) = self.blocks.pop().unwrap();
+                let list_name = self.r#gen.r#gen.type_name(&Type::Id(*ty));
+                let elem_name = self.r#gen.r#gen.type_name(element);
+                let list = self.locals.tmp("list");
+                let i = self.locals.tmp("i");
+                let src = self.locals.tmp("src");
+                let (ptr, len) = (&operands[0], &operands[1]);
+                let elem = &body_results[0];
+                uwriteln!(
+                    self.src,
+                    "{list_name} {list};
+                    uint8_t *{src} = (uint8_t *) ({ptr});
+                    {list}.len = {len};
+                    {list}.ptr = NULL;
+                    if ({list}.len > 0) {{
+                        {list}.ptr = ({elem_name}*) malloc({list}.len * sizeof({elem_name}));
+                        for (size_t {i} = 0; {i} < {list}.len; {i}++) {{
+                            uint8_t *base = {src} + {i} * sizeof({elem_name});
+                            {body}
+                            {list}.ptr[{i}] = {elem};
+                        }}
+                    }}"
+                );
+                results.push(list);
             }
 
             Instruction::ListLift { element, ty, .. } => {
@@ -3736,6 +4519,40 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 let _body = self.blocks.pop().unwrap();
                 results.push(format!("(uint8_t *) ({}).ptr", operands[0]));
                 results.push(format!("({}).len", operands[0]));
+            }
+
+            Instruction::MapLift { ty, .. } if self.copy_arguments() => {
+                self.assert_no_droppable_borrows("map", &Type::Id(*ty));
+
+                // see `ListLift`
+                let (body, body_results) = self.blocks.pop().unwrap();
+                let map_name = self.r#gen.r#gen.type_name(&Type::Id(*ty));
+                let entry_name = {
+                    let prefix = map_name.strip_suffix("_t").unwrap_or(&map_name);
+                    format!("{prefix}_entry_t")
+                };
+                let map = self.locals.tmp("map");
+                let i = self.locals.tmp("i");
+                let src = self.locals.tmp("src");
+                let (ptr, len) = (&operands[0], &operands[1]);
+                let (key, value) = (&body_results[0], &body_results[1]);
+                uwriteln!(
+                    self.src,
+                    "{map_name} {map};
+                    uint8_t *{src} = (uint8_t *) ({ptr});
+                    {map}.len = {len};
+                    {map}.ptr = NULL;
+                    if ({map}.len > 0) {{
+                        {map}.ptr = ({entry_name}*) malloc({map}.len * sizeof({entry_name}));
+                        for (size_t {i} = 0; {i} < {map}.len; {i}++) {{
+                            uint8_t *base = {src} + {i} * sizeof({entry_name});
+                            {body}
+                            {map}.ptr[{i}].key = {key};
+                            {map}.ptr[{i}].value = {value};
+                        }}
+                    }}"
+                );
+                results.push(map);
             }
 
             Instruction::MapLift { ty, .. } => {
@@ -3865,12 +4682,37 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 if *async_ {
                     let ret = self.locals.tmp("ret");
                     let snake = self.r#gen.r#gen.world.to_snake_case();
-                    uwriteln!(
-                        self.src,
-                        "{snake}_callback_code_t {ret} = {}({args});",
-                        self.sig.name,
-                    );
-                    uwriteln!(self.src, "return {ret};");
+                    if self.symmetric() {
+                        // Run the export as task, which has to be known to
+                        // `_return` and the callback. Whatever isn't finished
+                        // by the time the export returns is continued by the
+                        // executor, the caller gets an event to wait for.
+                        let task = self.locals.tmp("task");
+                        let retptr = self.async_export_retptr.as_deref().unwrap_or("NULL");
+                        let retptr = retptr.to_string();
+                        self.queue_call_under_backpressure(func, operands, &retptr);
+                        uwriteln!(
+                            self.src,
+                            "struct wit_task *{task} = wit_task_enter({retptr});"
+                        );
+                        uwriteln!(
+                            self.src,
+                            "{snake}_callback_code_t {ret} = {}({args});",
+                            self.sig.name,
+                        );
+                        uwriteln!(
+                            self.src,
+                            "return wit_task_exit({task}, {ret}, __{}_callback_adapter);",
+                            self.func_to_call,
+                        );
+                    } else {
+                        uwriteln!(
+                            self.src,
+                            "{snake}_callback_code_t {ret} = {}({args});",
+                            self.sig.name,
+                        );
+                        uwriteln!(self.src, "return {ret};");
+                    }
                     if func.result.is_some() {
                         results.push("ret".to_string());
                     }
@@ -4197,19 +5039,29 @@ impl Bindgen for FunctionBindgen<'_, '_> {
                 results.push(format!("((uint32_t) {})", operands[0]));
             }
             Instruction::ErrorContextLower { .. } => {
-                results.push(format!("((int32_t) {})", operands[0]));
+                if self.symmetric() {
+                    // the receiver gets a handle of its own
+                    results.push(format!(
+                        "((int32_t) wit_error_context_clone({}))",
+                        operands[0]
+                    ));
+                } else {
+                    results.push(format!("((int32_t) {})", operands[0]));
+                }
             }
-            Instruction::FutureLift { .. } => {
-                results.push(format!("((uint32_t) {})", operands[0]));
+            Instruction::FutureLift { .. } | Instruction::StreamLift { .. } => {
+                if self.symmetric() {
+                    results.push(format!("((uintptr_t) {})", operands[0]));
+                } else {
+                    results.push(format!("((uint32_t) {})", operands[0]));
+                }
             }
-            Instruction::FutureLower { .. } => {
-                results.push(format!("((int32_t) {})", operands[0]));
-            }
-            Instruction::StreamLift { .. } => {
-                results.push(format!("((uint32_t) {})", operands[0]));
-            }
-            Instruction::StreamLower { .. } => {
-                results.push(format!("((int32_t) {})", operands[0]));
+            Instruction::FutureLower { .. } | Instruction::StreamLower { .. } => {
+                if self.symmetric() {
+                    results.push(format!("((uint8_t *) (uintptr_t) {})", operands[0]));
+                } else {
+                    results.push(format!("((int32_t) {})", operands[0]));
+                }
             }
 
             i => unimplemented!("{:?}", i),

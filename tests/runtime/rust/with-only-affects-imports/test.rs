@@ -15,6 +15,8 @@ mod other {
 
             world gen {
                 import foo;
+                // tells the symmetric bindings that `foo` is exported as well (`imp_` prefix)
+                export foo;
             }
         ",
     });

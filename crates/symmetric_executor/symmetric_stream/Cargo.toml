@@ -1,0 +1,20 @@
+[package]
+name = "symmetric_stream"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+symmetric_executor = { path = ".." }
+wit-bindgen = { package = "dummy-rt", path = "../dummy-rt" }
+libc = { version = "0.2.167", optional = true }
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+trace = ["dep:libc"]
+default = ["trace"]
+
+[build-dependencies]
+# only to have the library built before the build script looks for it
+symmetric_executor = { path = ".." }

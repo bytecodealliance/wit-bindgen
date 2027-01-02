@@ -1,0 +1,11 @@
+package example:composition;
+
+let leaf = new test:leaf { ... };
+let intermediate = new test:intermediate { things: leaf.things, ... };
+let runner = new test:runner {
+  things: leaf.things,
+  user: intermediate.user,
+  ...
+};
+
+export runner...;

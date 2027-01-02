@@ -64,6 +64,13 @@ pub struct RuntimeTestConfig<T = HashMap<String, toml::Value>> {
     #[serde(default)]
     pub args: StringList,
 
+    /// Only use this file with `--symmetric`, it is ignored otherwise.
+    ///
+    /// For variants of tests which can't work in a component, e.g. because
+    /// they need threads.
+    #[serde(default)]
+    pub symmetric_only: bool,
+
     /// Extra command line arguments to to pass to Wasmtime, such as enabling
     /// extra wasm features.
     #[serde(default)]
@@ -134,6 +141,18 @@ pub struct WitConfig {
 
     /// Path to a `*.wac` file to specify how composition is done.
     pub wac: Option<String>,
+
+    /// Imports which `wac` connects to an export of a different name.
+    ///
+    /// With `--symmetric` components are linked by symbol name and `wac` isn't
+    /// used, so this is needed in addition. The key is the world of the importing
+    /// component, the value maps its imports to `world.export`:
+    ///
+    /// ```toml
+    /// symmetric-renames.intermediate.toplevel-import = 'leaf.toplevel-export'
+    /// ```
+    #[serde(default)]
+    pub symmetric_renames: HashMap<String, HashMap<String, String>>,
 }
 
 impl WitConfig {

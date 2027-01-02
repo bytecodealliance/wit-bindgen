@@ -34,10 +34,14 @@ struct LangConfig {
 }
 
 fn clang(runner: &Runner) -> PathBuf {
-    let target = &runner.opts.c.c_target;
-    match &runner.opts.c.wasi_sdk_path {
-        Some(path) => path.join(format!("bin/{target}-clang")),
-        None => format!("{target}-clang").into(),
+    if runner.is_symmetric() {
+        "clang".into()
+    } else {
+        let target = &runner.opts.c.c_target;
+        match &runner.opts.c.wasi_sdk_path {
+            Some(path) => path.join(format!("bin/{target}-clang")),
+            None => format!("{target}-clang").into(),
+        }
     }
 }
 
@@ -68,7 +72,7 @@ impl LanguageMethods for C {
         ]
     }
 
-    fn prepare(&self, runner: &mut Runner) -> Result<()> {
+    fn prepare(&self, runner: &mut Runner, _: &str) -> Result<()> {
         prepare(runner, clang(runner))
     }
 
@@ -110,6 +114,11 @@ impl LanguageMethods for C {
     }
 }
 
+/// Where the support library for async in symmetric C components lives.
+fn c_client_dir() -> Result<PathBuf> {
+    Ok(env::current_dir()?.join("crates/symmetric_executor/c-client"))
+}
+
 fn prepare(runner: &mut Runner, compiler: PathBuf) -> Result<()> {
     let cwd = env::current_dir()?;
     let dir = cwd.join(&runner.opts.artifacts).join("c");
@@ -125,6 +134,15 @@ fn prepare(runner: &mut Runner, compiler: PathBuf) -> Result<()> {
                 compiler.display()
             );
         })?;
+
+    if runner.is_symmetric() {
+        // libruntime.a (async/stream support) for the C components
+        runner.run_command(
+            Command::new("make")
+                .current_dir(c_client_dir()?)
+                .arg(format!("CC={}", compiler.display())),
+        )?;
+    }
 
     Ok(())
 }
@@ -149,6 +167,10 @@ fn compile(runner: &Runner, compile: &Compile<'_>, compiler: PathBuf) -> Result<
     .arg("-c")
     .arg("-o")
     .arg(&bindings_object);
+    if runner.is_symmetric() {
+        // for wit_async_support.h
+        cmd.arg("-I").arg(c_client_dir()?).arg("-fPIC");
+    }
     for flag in Vec::from(config.cflags.clone()) {
         cmd.arg(flag);
     }
@@ -156,15 +178,20 @@ fn compile(runner: &Runner, compile: &Compile<'_>, compiler: PathBuf) -> Result<
 
     // Now compile the runner's source code to with the above object and the
     // component-type object into a final component.
-    let output = compile.output.with_extension("core.wasm");
+    let output = compile.output.with_extension(if runner.is_symmetric() {
+        "so"
+    } else {
+        "core.wasm"
+    });
     let mut cmd = Command::new(compiler);
-    cmd.arg(&compile.component.path)
-        .arg(&bindings_object)
-        .arg(compile.bindings_dir.join(format!(
+    cmd.arg(&compile.component.path).arg(&bindings_object);
+    if !runner.is_symmetric() {
+        cmd.arg(compile.bindings_dir.join(format!(
             "{}_component_type.o",
             compile.component.bindgen.world
-        )))
-        .arg("-I")
+        )));
+    }
+    cmd.arg("-I")
         .arg(&compile.bindings_dir)
         .arg("-Wall")
         .arg("-Wextra")
@@ -180,15 +207,43 @@ fn compile(runner: &Runner, compile: &Compile<'_>, compiler: PathBuf) -> Result<
     for flag in Vec::from(config.ldflags) {
         cmd.arg(flag);
     }
-    cmd.arg("-mexec-model=reactor");
-    if produces_component(runner) {
-        cmd.arg("-Wl,--skip-wit-component");
+    if !runner.is_symmetric() {
+        cmd.arg("-mexec-model=reactor");
+        if produces_component(runner) {
+            cmd.arg("-Wl,--skip-wit-component");
+        }
+    } else {
+        cmd.arg("--shared")
+            .arg("-fPIC")
+            .arg(crate::SYMMETRIC_LINK_ARG);
+        cmd.arg("-L").arg(compile.artifacts_dir);
+        for lib in compile.link_libs {
+            cmd.arg(format!("-l{lib}"));
+        }
+        // the executor and stream implementation, and the async support
+        // built on top of it
+        let debug_dir = env::current_dir()?
+            .join(&runner.opts.artifacts)
+            .join("rust")
+            .join("wit-bindgen")
+            .join("target")
+            .join("debug");
+        cmd.arg("-I").arg(c_client_dir()?);
+        cmd.arg("-L").arg(c_client_dir()?).arg("-lruntime");
+        for lib in ["libsymmetric_executor.so", "libsymmetric_stream.so"] {
+            if let Some(found) = crate::find_cdylib(&debug_dir, lib) {
+                cmd.arg("-L").arg(found.parent().unwrap());
+            }
+        }
+        cmd.arg("-lsymmetric_stream").arg("-lsymmetric_executor");
     }
     runner.run_command(&mut cmd)?;
 
-    runner
-        .convert_core_module_to_component(&output, compile)
-        .with_context(|| format!("failed to convert {output:?}"))?;
+    if !runner.is_symmetric() {
+        runner
+            .convert_core_module_to_component(&output, compile)
+            .with_context(|| format!("failed to convert {output:?}"))?;
+    }
     Ok(())
 }
 
@@ -216,6 +271,10 @@ fn verify(runner: &Runner, verify: &Verify<'_>, compiler: PathBuf) -> Result<()>
     .arg("-c")
     .arg("-o")
     .arg(verify.artifacts_dir.join("tmp.o"));
+    if runner.is_symmetric() {
+        // for wit_async_support.h
+        cmd.arg("-I").arg(c_client_dir()?);
+    }
     runner.run_command(&mut cmd)?;
     Ok(())
 }

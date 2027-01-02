@@ -13,10 +13,12 @@ pub use types::{TypeInfo, Types};
 mod path;
 pub use path::name_package_module;
 mod async_;
+pub mod symmetric;
 pub use async_::AsyncFilterSet;
 mod chainable_method;
 pub use chainable_method::{ChainableMethodFilterSet, ChainingMode};
 pub mod symbol_name;
+pub use symbol_name::{make_external_component, make_external_symbol, symbol_extensions};
 
 #[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Direction {
@@ -152,6 +154,8 @@ pub trait WorldGenerator {
         files: &mut Files,
     ) -> Result<()>;
     fn finish(&mut self, resolve: &Resolve, world: WorldId, files: &mut Files) -> Result<()>;
+    // modify resolve by command line options
+    fn apply_resolve_options(&mut self, _resolve: &mut Resolve, _world: &mut WorldId) {}
 }
 
 /// This is a possible replacement for the `Generator` trait above, currently

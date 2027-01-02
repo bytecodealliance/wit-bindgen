@@ -32,7 +32,7 @@ impl LanguageMethods for MoonBit {
         &[]
     }
 
-    fn prepare(&self, runner: &mut Runner) -> anyhow::Result<()> {
+    fn prepare(&self, runner: &mut Runner, _: &str) -> anyhow::Result<()> {
         println!("Testing if MoonBit toolchain exists...");
         if runner
             .run_command(Command::new("moon").arg("version"))

@@ -26,7 +26,7 @@ impl LanguageMethods for Wat {
         Some(";;@")
     }
 
-    fn prepare(&self, _runner: &mut Runner) -> Result<()> {
+    fn prepare(&self, _runner: &mut Runner, _: &str) -> Result<()> {
         Ok(())
     }
 

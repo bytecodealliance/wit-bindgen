@@ -119,7 +119,7 @@ impl LanguageMethods for Language {
         Ok(())
     }
 
-    fn prepare(&self, runner: &mut Runner) -> Result<()> {
+    fn prepare(&self, runner: &mut Runner, _: &str) -> Result<()> {
         let dir = env::current_dir()?
             .join(&runner.opts.artifacts)
             .join(&self.extension);

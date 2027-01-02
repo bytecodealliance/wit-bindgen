@@ -1,0 +1,32 @@
+// Version history
+// 0.2.0: streams added
+// 0.2.1: callback-state added
+// 0.2.2: block-on, close-read, is-read-closed added
+// 0.3.0: start-writing/reading can fail, remove is-ready-to-write, remove read/write_ready_activate
+// 0.3.1: register-unique
+// 0.4.0: rendezvous streams: writer first (offer-write), cancel-read/write, buffer element-size, close-read returns option
+// 0.5.0: task cancellation: link-cancel, activate-cancelled, cancel-task
+// 0.6.0: unregistering: callback-registration.cancel returns option, is-pending
+package symmetric:runtime@0.6.0;
+
+world executor {
+    export symmetric-executor;
+}
+
+world stream-impl {
+    import symmetric-executor;
+    export symmetric-stream;
+}
+
+world executor-import {
+    import symmetric-executor;
+}
+
+world stream-import {
+    import symmetric-stream;
+}
+
+world module {
+    import symmetric-executor;
+    import symmetric-stream;
+}

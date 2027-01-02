@@ -100,7 +100,8 @@ bool exports_test_imports(resources_string_t *err) {
     imports_borrow_y_t borrowed_y2 = imports_borrow_y(y2);
     assert(imports_method_y_get_a(borrowed_y2) == 30);
 
-    imports_y_drop_own(y);
+    // `y` was passed to `add`, which returned `y2`
+    imports_y_drop_own(y2);
 
     // multiple instances
     imports_own_y_t y1 = imports_constructor_y(1);
@@ -119,8 +120,9 @@ bool exports_test_imports(resources_string_t *err) {
     imports_borrow_y_t borrowed_y4 = imports_borrow_y(y4);
     assert(imports_method_y_get_a(borrowed_y3) == 30);
     assert(imports_method_y_get_a(borrowed_y4) == 50);
-    imports_y_drop_own(y1);
-    imports_y_drop_own(y2_m);
+    // `y1` and `y2_m` were passed to `add`
+    imports_y_drop_own(y3);
+    imports_y_drop_own(y4);
 
     return true;
 }

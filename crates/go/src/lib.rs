@@ -539,8 +539,14 @@ impl Go {
                 );
                 generator.collect_lifters = true;
 
-                let lift_result =
-                    abi::lift_from_memory(resolve, world, &mut generator, "src".to_string(), &ty);
+                let lift_result = abi::lift_from_memory(
+                    resolve,
+                    world,
+                    &mut generator,
+                    "src".to_string(),
+                    &ty,
+                    false,
+                );
                 let lift = mem::take(&mut generator.src);
 
                 abi::lower_to_memory(
@@ -550,6 +556,7 @@ impl Go {
                     "dst".to_string(),
                     "value".to_string(),
                     &ty,
+                    false,
                 );
 
                 let lifter_count = generator.lifter_count;
@@ -1186,6 +1193,7 @@ impl Go {
                         format!("unsafe.Add(unsafe.Pointer({params_pointer}), {offset})"),
                         name.clone(),
                         ty,
+                        false,
                     );
                 }
 
@@ -1202,7 +1210,7 @@ impl Go {
                     .iter()
                     .zip(&func.params)
                     .flat_map(|(name, Param { ty, .. })| {
-                        abi::lower_flat(resolve, world, &mut generator, name.clone(), ty)
+                        abi::lower_flat(resolve, world, &mut generator, name.clone(), ty, false)
                     })
                     .collect();
                 (mem::take(&mut generator.src), wasm_params)
@@ -1222,6 +1230,7 @@ impl Go {
                     &mut generator,
                     IMPORT_RETURN_AREA.to_string(),
                     &ty,
+                    false,
                 );
                 let code = mem::take(&mut generator.src);
                 if let Type::Id(ty) = ty

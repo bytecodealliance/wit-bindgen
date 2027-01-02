@@ -51,7 +51,7 @@ impl LanguageMethods for Zig {
             )
     }
 
-    fn prepare(&self, runner: &mut Runner) -> Result<()> {
+    fn prepare(&self, runner: &mut Runner, _name: &str) -> Result<()> {
         println!("Testing if `zig` toolchain exists...");
         if runner
             .run_command(Command::new("zig").arg("version"))
