@@ -80,10 +80,6 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         # moonbit removed from language matrix for now - causing CI failures
         lang: [c, rust, csharp, cpp, go, d, zig]
-        exclude:
-          # For now csharp doesn't work on macos, so exclude it from testing.
-          - os: macos-latest
-            lang: csharp
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
@@ -98,10 +94,12 @@ jobs:
 
     - uses: ./.github/actions/install-wasi-sdk
 
+    # NativeAOT for WASI ships in .NET 12, which only has daily builds so far.
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: '10.x'
+        dotnet-version: '12.0'
+        dotnet-quality: daily
       if: matrix.lang == 'csharp'
 
     # As of this writing async tests require [a patched build of

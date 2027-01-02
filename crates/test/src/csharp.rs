@@ -97,17 +97,6 @@ impl LanguageMethods for Csharp {
             .arg("-o")
             .arg(&out_wasm);
 
-        let os = match std::env::consts::OS {
-            "windows" => "win",
-            "linux" => std::env::consts::OS,
-            other => todo!("OS {} not supported", other),
-        };
-
-        // TODO: Workaround for no aarch64(arm64 in dotnet parlance) packages on Windows
-        if os == "win" && std::env::consts::ARCH == "aarch64" {
-            cmd.arg("/p:_hostArchitecture=x64");
-        }
-
         runner.run_command(&mut cmd)?;
 
         fs::copy(&wasm_filename, &compile.output)?;
